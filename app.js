@@ -38,7 +38,8 @@ if (!store.get('server:local') && store.get('trip')) {
 let server = store.get('server:' + slot) || {};   // last state known to be on the server (or the whole trip when local)
 let pending = store.get('pending:' + slot, []);   // edits not yet accepted by the server
 const current = () => pending.reduce(applyPatch, structuredClone(server));
-let data = toData(current(), allCities);
+const snapshot = () => { const tree = current(); return { ...toData(tree, allCities), gkey: typeof tree.gkey === 'string' ? tree.gkey : '' }; };
+let data = snapshot();
 const persist = () => { store.set('server:' + slot, server); store.set('pending:' + slot, pending); };
 
 let status = '', stale = false;
@@ -51,7 +52,7 @@ function redraw() {
 document.addEventListener('focusout', () => setTimeout(() => stale && redraw()));
 
 function refresh() {
-  const next = toData(current(), allCities);
+  const next = snapshot();
   if (JSON.stringify(next) === JSON.stringify(data)) return;
   data = next; redraw(); fillWeatherCities();
 }
@@ -101,6 +102,7 @@ function createSharedTrip() {
   const id = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => (b % 36).toString(36)).join('');
   const patch = {};
   for (const key of ['rows', 'saved']) for (const [k, v] of Object.entries(server[key] || {})) patch[`${key}/${k}`] = v;
+  if (gkey()) patch.gkey = gkey();
   store.set('pending:' + id, Object.keys(patch).length ? [patch] : []);
   store.set('tripId', id);
   location.assign('?t=' + id);
@@ -153,68 +155,79 @@ function planView() {
     !rows.length && h('p', { className: 'empty' }, 'Bấm “+ Ngày” để bắt đầu.')];
 }
 
-// ---------- photos ----------
-// Google Places (needs the user's own key, max 10 per place) when set, otherwise Wikimedia Commons (free, no key).
-// Instagram/TikTok/Facebook offer no photo API for this, so they stay as search buttons.
-const gkey = () => store.get('gkey', '');
-const getJson = async (url, opts) => { const r = await fetch(url, opts); if (!r.ok) throw new Error(r.status); return r.json(); };
+// ---------- live results: Google Places (names, ratings, photos) + YouTube (video thumbnails) ----------
+// One API key for both. Instagram/Facebook/TikTok have no search API, so those stay as links.
+const gkey = () => data.gkey || store.get('gkey', '');
+const getJson = async (url, opts) => {
+  const r = await fetch(url, opts);
+  if (!r.ok) throw new Error((await r.json().catch(() => null))?.error?.message || r.status);
+  return r.json();
+};
+const decode = text => new DOMParser().parseFromString(String(text), 'text/html').documentElement.textContent; // inert: no scripts run
 
-async function googlePhotos(query) {
-  const { places } = await getJson('https://places.googleapis.com/v1/places:searchText', { method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': gkey(), 'X-Goog-FieldMask': 'places.photos' },
-    body: JSON.stringify({ textQuery: query, pageSize: 1 }) });
-  return (places?.[0]?.photos || []).slice(0, 10).map(ph => ({
-    src: `https://places.googleapis.com/v1/${ph.name}/media?maxWidthPx=400&key=${encodeURIComponent(gkey())}`,
-    page: cleanUrl(ph.authorAttributions?.[0]?.uri), by: ph.authorAttributions?.[0]?.displayName || 'Google Maps' }));
+async function searchPlaces(query) {
+  const { places = [] } = await getJson('https://places.googleapis.com/v1/places:searchText', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': gkey(),
+      'X-Goog-FieldMask': 'places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.googleMapsUri,places.photos' },
+    body: JSON.stringify({ textQuery: query, pageSize: 5, languageCode: 'vi' }) });
+  return places.map(x => ({ name: x.displayName?.text || '', address: x.formattedAddress || '', rating: x.rating, votes: x.userRatingCount,
+    url: cleanUrl(x.googleMapsUri), photos: (x.photos || []).slice(0, 10).map(ph => ({
+      src: `https://places.googleapis.com/v1/${ph.name}/media?maxWidthPx=400&key=${encodeURIComponent(gkey())}`,
+      by: ph.authorAttributions?.[0]?.displayName || 'Google Maps' })) }));
 }
-async function wikiPhotos(query) {
-  const d = await getJson('https://commons.wikimedia.org/w/api.php?' + new URLSearchParams({ action: 'query', format: 'json', origin: '*', generator: 'search',
-    gsrnamespace: 6, gsrlimit: 10, gsrsearch: query + ' filetype:bitmap', prop: 'imageinfo', iiprop: 'url', iiurlwidth: 400 }));
-  return Object.values(d.query?.pages || {}).sort((a, b) => a.index - b.index).flatMap(x => x.imageinfo || [])
-    .map(i => ({ src: cleanUrl(i.thumburl), page: cleanUrl(i.descriptionurl), by: 'Wikimedia Commons' })).filter(i => i.src);
-}
-
-const DISH = { 'bo kobe': 'Kobe beef', 'hai san': 'Japanese seafood', lau: 'nabe hot pot', luon: 'unagi' };
-const photoCache = new Map();
-function findPhotos(name, city, dish) {
-  const key = [gkey(), name, city, dish].join('|');
-  if (!photoCache.has(key)) photoCache.set(key, (async () => {
-    const list = await (gkey() ? googlePhotos(`${name} ${city} Japan`) : wikiPhotos(name));
-    if (list.length || !dish) return { list };
-    return { list: await wikiPhotos(DISH[dish] || dish), dish };
-  })().catch(e => { photoCache.delete(key); throw e; }));
-  return photoCache.get(key);
+async function searchVideos(query) {
+  const { items = [] } = await getJson('https://www.googleapis.com/youtube/v3/search?' + new URLSearchParams({
+    part: 'snippet', type: 'video', maxResults: 6, safeSearch: 'moderate', relevanceLanguage: 'vi', q: query, key: gkey() }));
+  return items.map(v => ({ title: decode(v.snippet.title), by: decode(v.snippet.channelTitle),
+    src: cleanUrl(v.snippet.thumbnails?.medium?.url), url: 'https://www.youtube.com/watch?v=' + encodeURIComponent(v.id.videoId) }));
 }
 
-async function fillPhotos(box, name, city, dish) {
-  box.replaceChildren(h('span', { className: 'mute' }, 'Đang tải ảnh…'));
-  try {
-    const found = await findPhotos(name, city, dish);
-    box.replaceChildren(...[
-      found.dish && h('p', { className: 'mute' }, `Ảnh minh hoạ món ${found.dish}, không phải ảnh của quán này.`),
-      found.list.length ? h('div', { className: 'photos' }, found.list.map(x => h('a', { href: x.page || x.src, target: '_blank', rel: 'noopener', title: x.by },
-        h('img', { src: x.src, alt: `${name} (${x.by})`, loading: 'lazy' }), h('small', {}, x.by))))
-        : h('span', { className: 'mute' }, 'Chưa tìm được ảnh. Bấm Google Map để xem ảnh.'),
-    ].filter(Boolean));
-  } catch (e) {
-    box.replaceChildren(h('button', { onclick: () => fillPhotos(box, name, city, dish) }, `Lỗi tải ảnh (${e.message}). Thử lại`));
-  }
-}
-
-// Load only when the card scrolls into view.
-const seen = new IntersectionObserver(entries => entries.filter(e => e.isIntersecting).forEach(e => { seen.unobserve(e.target); e.target.load(); }), { rootMargin: '200px' });
-
-function withPhotos(el, name, city, dish) {
+const cache = new Map(); // memory only: Google's terms don't allow storing results
+const cached = (kind, query, fn) => {
+  const k = [gkey(), kind, query].join('|');
+  if (!cache.has(k)) cache.set(k, fn(query).catch(e => { cache.delete(k); throw e; }));
+  return cache.get(k);
+};
+// Fetch only when the box scrolls into view: every search and photo counts against the quota.
+const seen = new IntersectionObserver(entries => entries.filter(e => e.isIntersecting).forEach(e => { seen.unobserve(e.target); e.target.load(); }), { rootMargin: '150px' });
+function lazy(fill) {
   const box = h('div', {});
-  box.load = () => fillPhotos(box, name, city, dish);
-  // Google bills per photo, so with a key it loads on tap.
-  if (gkey()) box.append(h('button', { className: 'add', onclick: box.load }, '📷 Xem ảnh'));
-  else seen.observe(box);
-  el.append(box, h('div', { className: 'links' },
-    link('Instagram', APPS.Instagram('', plain(name).replace(/[^a-z0-9]/g, '')), 'btn'),
-    link('TikTok', APPS.TikTok(`${name} ${city}`), 'btn')));
-  return el;
+  if (!gkey()) return box;
+  box.load = async () => {
+    box.replaceChildren(h('span', { className: 'mute' }, 'Đang tìm…'));
+    try { box.replaceChildren(...[await fill()].flat(Infinity).filter(Boolean)); }
+    catch (e) { box.replaceChildren(h('button', { onclick: box.load }, `Lỗi: ${e.message}. Thử lại`)); }
+  };
+  seen.observe(box);
+  return box;
 }
+
+const thumb = (src, by, href, alt, text) => h('a', { href, target: '_blank', rel: 'noopener', title: text || by },
+  h('img', { src, alt, loading: 'lazy' }), text && h('span', {}, text), h('small', {}, by));
+function strip(place, count) {
+  const row = h('div', { className: 'photos' });
+  const show = (from, to) => row.append(...place.photos.slice(from, to).map(x => thumb(x.src, x.by, place.url || x.src, `${place.name} (${x.by})`)));
+  show(0, count);
+  return [row, place.photos.length > count && h('button', { className: 'add', onclick: e => { show(count, 10); e.target.remove(); } }, `Xem đủ ${place.photos.length} ảnh`)];
+}
+const placeInfo = (x, photos) => h('div', { className: 'place' },
+  h('h4', {}, link(x.name, x.url || mapsSearch(x.name))),
+  h('p', { className: 'mute' }, [x.rating && `★ ${x.rating} (${x.votes || 0} đánh giá)`, x.address].filter(Boolean).join(' · ')),
+  strip(x, photos));
+// Specific places matching what was typed. A vague name ("ramen ngon") gets several candidates.
+const placeResults = (query, limit = 5) => lazy(async () => {
+  const list = (await cached('places', query, searchPlaces)).slice(0, limit);
+  return list.length ? list.map((x, i) => placeInfo(x, i ? 2 : 3)) : h('span', { className: 'mute' }, 'Google không tìm thấy. Thử tên đầy đủ hơn.');
+});
+const videoResults = query => lazy(async () => {
+  const list = await cached('videos', query, searchVideos);
+  return list.length && h('div', { className: 'photos videos' }, list.map(v => thumb(v.src, v.by, v.url, v.title, v.title)));
+});
+const keyNotice = () => !gkey() && h('p', { className: 'notice' }, 'Chưa có ảnh: cần Google API key. Bấm ⚙︎ để dán (cách lấy trong README).');
+
+const chipRow = (state, key, options) => h('div', { className: 'chips' }, options.map(([value, text]) =>
+  h('button', { ariaPressed: String(state[key] === value), onclick: () => { state[key] = value; render(); } }, text)));
+const allOf = list => [['', 'Tất cả'], ...list.map(x => [x, x])];
 
 // ---------- tab 2: places ----------
 const fmtDate = d => d ? new Date(d + 'T00:00').toLocaleDateString('vi-VN', { weekday: 'short', day: 'numeric', month: 'numeric' }) : 'Chưa chọn ngày';
@@ -222,34 +235,48 @@ const section = (title, ...body) => h('section', {}, h('div', { className: 'head
 const card = (title, note, ...links) => h('div', { className: 'card' }, h('h3', {}, title), note && h('p', { className: 'mute' }, note), h('div', { className: 'links' }, links));
 const myCities = () => [...new Set(data.rows.map(r => r.city).filter(Boolean))];
 const FOOD_WORDS = ['ramen', 'sushi', 'tonkatsu', 'gyukatsu', 'udon', 'soba', 'takoyaki', 'okonomiyaki', 'tempura', 'yakitori', 'sukiyaki', 'wagyu', 'matcha', 'mochi', 'kushikatsu', 'bo kobe', 'hai san', 'lau', 'luon'];
+const placeFilter = { sort: 'big', type: '', city: '' };
+// Distance from the typed places of a city to an area, or null when unknown.
+const distance = (points, area) => points.length && AREAS[area] ? Math.min(...points.map(p => km(p, AREAS[area]))) : null;
+const kmText = d => d === null ? '' : ` · cách ~${d < 1 ? '<1' : Math.round(d)} km`;
 
 function placesView() {
   if (!data.rows.length) return [h('p', { className: 'empty' }, 'Nhập lịch trình ở mục đầu tiên trước nhé.')];
-  seen.disconnect();
-  return data.rows.map(row => {
-    const city = CITIES[row.city];
+  const cities = myCities();
+  if (!cities.includes(placeFilter.city)) placeFilter.city = '';
+  const food = placeFilter.type !== 'see', see = placeFilter.type !== 'food', near = placeFilter.sort === 'near';
+  const chips = [chipRow(placeFilter, 'sort', [['big', 'Nổi tiếng trước'], ['near', 'Gần chỗ tao đi']]),
+    chipRow(placeFilter, 'type', [['', 'Tất cả'], ['food', 'Ăn uống'], ['see', 'Tham quan']]),
+    cities.length > 1 && chipRow(placeFilter, 'city', allOf(cities))];
+  return [keyNotice(), chips, ...data.rows.filter(r => !placeFilter.city || r.city === placeFilter.city).map(row => {
+    const city = CITIES[row.city], points = spots(row.city);
     const have = [...row.places, ...row.foods].map(i => plain(i.name));
     const fresh = ([name]) => !have.some(n => n.includes(plain(name)) || plain(name).includes(n));
     const wanted = FOOD_WORDS.filter(w => row.foods.some(f => new RegExp(`\\b${w}\\b`).test(plain(f.name))));
     // Places matching the dishes typed in come first.
     const score = ([, , note]) => wanted.some(w => plain(note).includes(w)) ? 0 : 1;
-    const dishOf = text => FOOD_WORDS.find(w => new RegExp(`\\b${w}\\b`).test(plain(text)));
-    const suggest = (list, n, isFood) => list.filter(fresh).sort((a, b) => score(a) - score(b)).slice(0, n).map(x => {
-      const url = mapsSearch(`${x[0]} ${row.city}`);
-      return withPhotos(card([score(x) ? '' : '★ ', link(x[0], url)], `${x[2]} · ${x[1]}`, link('Google Map', url, 'btn')), x[0], row.city, isFood && dishOf(x[2]));
-    });
-    const mine = (list, icon, isFood) => list.map(i => {
+    const suggest = (list, n) => list.filter(fresh)
+      .sort((a, b) => near ? (distance(points, a[1]) ?? 1e9) - (distance(points, b[1]) ?? 1e9) : score(a) - score(b)).slice(0, n)
+      .map(x => {
+        const url = mapsSearch(`${x[0]} ${row.city}`);
+        const el = card([score(x) ? '' : '★ ', link(x[0], url)], `${x[2]} · ${x[1]}${kmText(distance(points, x[1]))}`, link('Google Map', url, 'btn'));
+        el.append(placeResults(`${x[0]} ${row.city} Japan`, 1));
+        return el;
+      });
+    const mine = (list, icon) => list.map(i => {
       const url = i.url || mapsSearch(`${i.name} ${row.city}`);
-      return withPhotos(card([icon + ' ', link(i.name, url)], null, link('Google Map', url, 'btn'),
-        link('Ăn gì gần đây', mapsSearch(`restaurants near ${i.name} ${row.city}`), 'btn')), i.name, row.city, isFood && dishOf(i.name));
+      const el = card([icon + ' ', link(i.name, url)], null, link('Google Map', url, 'btn'),
+        link('Ăn gì gần đây', mapsSearch(`restaurants near ${i.name} ${row.city}`), 'btn'));
+      el.append(placeResults(`${i.name} ${row.city || ''} Japan`));
+      return el;
     });
     return section(`${fmtDate(row.date)}${row.city ? ' · ' + row.city : ''}`,
-      mine(row.places, '📍'), mine(row.foods, '🍜', true),
-      city && [h('p', { className: 'mute' }, 'Gợi ý quán ăn' + (wanted.length ? ' (★ đúng món bạn chọn)' : '')), suggest(city.food, 4, true),
-        h('p', { className: 'mute' }, 'Gợi ý tham quan'), suggest(city.see, 3)],
-      h('div', { className: 'links' }, wanted.map(w => link(`Tìm thêm ${w}`, mapsSearch(`${w} ${row.city} Japan`), 'btn')),
-        link('Tìm thêm trên Maps', mapsSearch(`best food ${row.city || 'Japan'}`), 'btn')));
-  });
+      see && mine(row.places, '📍'), food && mine(row.foods, '🍜'),
+      city && food && [h('p', { className: 'mute' }, 'Gợi ý quán ăn' + (wanted.length ? ' (★ đúng món bạn chọn)' : '')), suggest(city.food, 4)],
+      city && see && [h('p', { className: 'mute' }, 'Gợi ý tham quan'), suggest(city.see, 3)],
+      h('div', { className: 'links' }, food && wanted.map(w => link(`Tìm thêm ${w}`, mapsSearch(`${w} ${row.city} Japan`), 'btn')),
+        link('Tìm thêm trên Maps', mapsSearch(`${food ? 'best food' : 'things to do'} ${row.city || 'Japan'}`), 'btn')));
+  })];
 }
 
 // ---------- tab 3: shopping ----------
@@ -268,48 +295,87 @@ function shopView() {
   if (!cities.length) return [h('p', { className: 'empty' }, 'Chọn thành phố trong Lịch trình để xem chỗ mua sắm.')];
   const chips = h('div', { className: 'chips' }, [['big', 'To & nổi tiếng trước'], ['near', 'Gần chỗ tao đi']].map(([k, t]) =>
     h('button', { ariaPressed: String(shopSort === k), onclick: () => { shopSort = k; render(); } }, t)));
-  return [chips, ...cities.map(c => {
+  return [keyNotice(), chips, ...cities.map(c => {
     const at = spots(c);
-    let list = (CITIES[c]?.shop || []).map(([name, area, note]) => ({ name, area, note, d: at.length && AREAS[area] ? Math.min(...at.map(p => km(p, AREAS[area]))) : null }));
+    let list = (CITIES[c]?.shop || []).map(([name, area, note]) => ({ name, area, note, d: distance(at, area) }));
     if (shopSort === 'near') list = [...list].sort((a, b) => (a.d ?? 1e9) - (b.d ?? 1e9));
     return section(c,
       shopSort === 'near' && !at.length && h('p', { className: 'mute' }, 'Chưa xác định được vị trí các điểm bạn nhập, nên giữ thứ tự nổi tiếng. Dán link Maps dạng dài (có @toạ-độ) để tính khoảng cách.'),
-      list.map(s => card(link(s.name, mapsSearch(`${s.name} ${c}`)), `${s.note} · ${s.area}${s.d !== null ? ` · cách ~${s.d < 1 ? '<1' : Math.round(s.d)} km` : ''}`, link('Google Map', mapsSearch(`${s.name} ${c}`), 'btn'))),
+      list.map(s => {
+        const el = card(link(s.name, mapsSearch(`${s.name} ${c}`)), `${s.note} · ${s.area}${kmText(s.d)}`, link('Google Map', mapsSearch(`${s.name} ${c}`), 'btn'));
+        el.append(placeResults(`${s.name} ${c} Japan`, 1));
+        return el;
+      }),
       h('div', { className: 'links' }, link(`Xem tất cả chỗ mua sắm ở ${c}`, mapsSearch(`shopping in ${c} Japan`), 'btn')));
   })];
 }
 
 // ---------- tab 4: references ----------
-const TOPICS = { 'Địa điểm đi': 'du lịch', 'Ăn chơi': 'ăn gì', 'Góc chụp ảnh': 'chụp ảnh' };
-const TAGS = { 'Địa điểm đi': 'travel', 'Ăn chơi': 'food', 'Góc chụp ảnh': 'photospot' };
+// Each topic has several keyword sets (Vietnamese, English, Japanese); {x} is a place, dish or city from the itinerary.
+const TOPICS = {
+  'Địa điểm đi': ['{x} review', '{x} kinh nghiệm du lịch', '{x} travel guide', '{x} 観光'],
+  'Ăn chơi': ['{x} ăn gì', '{x} must eat', '{x} vlog', '{x} グルメ'],
+  'Góc chụp ảnh': ['{x} góc chụp ảnh', '{x} check in', '{x} photo spot', '{x} 映え'],
+};
+// TikTok's own search page often fails without login, so its results are reached through Google.
 const APPS = {
-  TikTok: (q) => 'https://www.tiktok.com/search?q=' + encodeURIComponent(q),
-  Facebook: (q) => 'https://www.facebook.com/search/posts/?q=' + encodeURIComponent(q),
-  Instagram: (q, tag) => `https://www.instagram.com/explore/tags/${tag}/`,
+  TikTok: q => 'https://www.google.com/search?q=' + encodeURIComponent('site:tiktok.com ' + q),
+  Facebook: q => 'https://www.facebook.com/search/posts/?q=' + encodeURIComponent(q),
+  Instagram: q => 'https://www.google.com/search?q=' + encodeURIComponent('site:instagram.com ' + q),
+  YouTube: q => 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q),
 };
 const filter = { app: '', topic: '', city: '' };
-const appOf = url => /tiktok\.com/i.test(url) ? 'TikTok' : /facebook\.com|fb\.watch/i.test(url) ? 'Facebook' : /instagram\.com/i.test(url) ? 'Instagram' : '';
+const appOf = url => /tiktok\.com/i.test(url) ? 'TikTok' : /facebook\.com|fb\.watch/i.test(url) ? 'Facebook' : /instagram\.com/i.test(url) ? 'Instagram' : /youtu\.?be/i.test(url) ? 'YouTube' : '';
+
+// TikTok and YouTube publish a thumbnail for a known video link without any key; other sites don't.
+function savedPreview(url) {
+  const box = h('div', {}), app = appOf(url);
+  const api = app === 'TikTok' ? 'https://www.tiktok.com/oembed?url=' : app === 'YouTube' ? 'https://www.youtube.com/oembed?format=json&url=' : '';
+  if (api) getJson(api + encodeURIComponent(url))
+    .then(d => cleanUrl(d.thumbnail_url) && box.append(h('div', { className: 'photos videos' }, thumb(cleanUrl(d.thumbnail_url), String(d.author_name || app), url, String(d.title || app), String(d.title || '')))))
+    .catch(() => {}); // no preview: the card's own link still works
+  return box;
+}
 
 function refView() {
   const cities = myCities().length ? myCities() : ['Tokyo', 'Kyoto', 'Osaka'];
   if (!cities.includes(filter.city)) filter.city = '';
-  const chips = (key, options) => h('div', { className: 'chips' }, ['', ...options].map(o =>
-    h('button', { ariaPressed: String(filter[key] === o), onclick: () => { filter[key] = o; render(); } }, o || 'Tất cả')));
   const apps = filter.app ? [filter.app] : Object.keys(APPS);
+  const topics = Object.keys(TOPICS).filter(t => !filter.topic || t === filter.topic);
   const saved = data.saved.filter(s => !filter.app || appOf(s.url) === filter.app);
+
+  const explore = (title, subject, icon, only) => {
+    const list = only && !filter.topic ? only : topics;
+    const words = list.flatMap(t => TOPICS[t]).map(k => k.replace('{x}', subject));
+    const el = h('div', { className: 'card' }, h('h3', {}, `${icon} ${title}`));
+    el.append(placeResults(`${subject} Japan`, 1), videoResults(`${subject} ${TOPICS[list[0]][0].replace('{x}', '').trim()}`),
+      ...apps.map(a => h('div', { className: 'keywords' }, h('b', {}, a), h('div', { className: 'chips' },
+        words.map(w => link(w.replace(subject, '').trim(), APPS[a](w), 'btn'))))));
+    return el;
+  };
+  const rows = data.rows.filter(r => r.city && (!filter.city || r.city === filter.city));
+  const done = new Set();
+  const once = key => !done.has(key) && done.add(key);
   return [
-    section('Bộ lọc', chips('app', Object.keys(APPS)), chips('topic', Object.keys(TOPICS)), chips('city', cities)),
+    keyNotice(),
+    section('Bộ lọc', chipRow(filter, 'app', allOf(Object.keys(APPS))), chipRow(filter, 'topic', allOf(Object.keys(TOPICS))), chipRow(filter, 'city', allOf(cities))),
     section('Link đã lưu',
-      saved.map(s => card(s.name, appOf(s.url), link('Mở', s.url, 'btn'),
-        h('button', { onclick: () => confirm(`Xoá "${s.name}"?`) && save({ [`saved/${s.id}`]: null }) }, 'Xoá'))),
-      h('button', { className: 'add', onclick: () => ask('Lưu video / bài viết', linkFields('Tên', 'Link TikTok / Facebook / Instagram'), v => {
+      saved.map(s => {
+        const el = card(s.name, appOf(s.url), link('Mở', s.url, 'btn'),
+          h('button', { onclick: () => confirm(`Xoá "${s.name}"?`) && save({ [`saved/${s.id}`]: null }) }, 'Xoá'));
+        el.append(savedPreview(s.url));
+        return el;
+      }),
+      h('button', { className: 'add', onclick: () => ask('Lưu video / bài viết', linkFields('Tên', 'Link TikTok / Facebook / Instagram / YouTube'), v => {
         const url = cleanUrl(v.url);
         if (!v.name || !url) return alert('Cần có tên và link bắt đầu bằng http.');
         save({ [`saved/${uid()}`]: { name: v.name, url } });
       }) }, '+ Dán link hay vừa thấy')),
     ...(filter.city ? [filter.city] : cities).map(c => section(c,
-      Object.keys(TOPICS).filter(t => !filter.topic || t === filter.topic).map(t => card(t, null,
-        apps.map(a => link(a, APPS[a](`${c} ${TOPICS[t]} Nhật Bản`, plain(c.split(' ')[0]).replace(/\W/g, '') + TAGS[t]), 'btn')))))),
+      rows.filter(r => r.city === c).flatMap(r => [
+        ...r.places.filter(i => once(c + i.name)).map(i => explore(i.name, `${i.name} ${c}`, '📍', ['Địa điểm đi', 'Góc chụp ảnh'])),
+        ...r.foods.filter(i => once(c + i.name)).map(i => explore(i.name, `${i.name} ${c}`, '🍜', ['Ăn chơi']))]),
+      explore(`Khám phá thêm ${c}`, c, '🧭'))),
   ];
 }
 
@@ -318,6 +384,7 @@ const VIEWS = { plan: planView, places: placesView, shop: shopView, ref: refView
 let tab = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'plan';
 
 function render() {
+  seen.disconnect();
   const note = [tripId && 'Lịch chung', status].filter(Boolean).join(' · ');
   $('#view').replaceChildren(...[note && h('p', { className: 'mute' }, note), ...VIEWS[tab]()].flat(Infinity).filter(Boolean));
   document.querySelectorAll('#tabs button').forEach(b => b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'));
@@ -342,9 +409,10 @@ $('#settings').onclick = () => {
   } }, tripId ? 'Chia sẻ link lịch chung' : 'Chia sẻ link app');
   ask('Cài đặt & chia sẻ',
     [DB && { name: 'join', label: 'Mở lịch chung: dán link được gửi', placeholder: 'https://…?t=…' },
-      { name: 'gkey', label: 'Google Maps API key để lấy ảnh từ Google Maps (không bắt buộc, chỉ lưu trên máy này)', type: 'password', value: gkey() }].filter(Boolean),
+      { name: 'gkey', label: tripId ? 'Google API key (ảnh, video). Cả nhóm có link lịch chung sẽ dùng chung key này' : 'Google API key (ảnh, video)', type: 'password', value: gkey() }].filter(Boolean),
     v => {
-      store.set('gkey', v.gkey); photoCache.clear();
+      store.set('gkey', v.gkey); cache.clear();
+      if (tripId && v.gkey !== data.gkey) save({ gkey: v.gkey || null });
       const id = tripFrom(v.join);
       if (id) return location.assign('?t=' + id);
       if (v.join) alert('Link này không có mã lịch chung.');
