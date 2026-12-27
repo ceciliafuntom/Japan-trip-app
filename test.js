@@ -7,3 +7,14 @@ assert.deepStrictEqual(L.coordsFromUrl('https://www.google.com/maps/place/x/@35.
 assert.strictEqual(L.coordsFromUrl('https://maps.app.goo.gl/abc'), null);
 assert(Math.abs(L.km([35.681,139.767],[35.659,139.700]) - 6.5) < 0.5);
 console.log('ok');
+const tree = {};
+L.applyPatch(tree, { 'rows/a': { pos: 2, city: 'Tokyo' }, 'rows/b': { pos: 1, city: 'Nowhere' } });
+L.applyPatch(tree, { 'rows/a/places/p1': { name: 'X', url: 'javascript:1' } });
+L.applyPatch(tree, { 'rows/gone/city': 'Tokyo', '__proto__/hacked': 1, 'rows/__proto__/hacked': 1 });
+assert.strictEqual({}.hacked, undefined);
+const d = L.toData(tree, ['Tokyo']);
+assert.deepStrictEqual(d.rows.map(r => [r.id, r.city]), [['b', ''], ['a', 'Tokyo']]);
+assert.deepStrictEqual(d.rows[1].places, [{ id: 'p1', name: 'X', url: '' }]);
+L.applyPatch(tree, { 'rows/a': null });
+assert.strictEqual(L.toData(tree, ['Tokyo']).rows.length, 1);
+console.log('sync ok');

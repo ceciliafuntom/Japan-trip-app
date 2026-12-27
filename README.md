@@ -8,13 +8,15 @@ Repo → Settings → Pages → Source: "Deploy from a branch" → `main` / `(ro
 ## Cài lên iPhone
 Mở link bằng Safari → Chia sẻ → Thêm vào MH chính.
 
-## Để mọi người thấy lịch trình của bạn
-1. GitHub → Settings → Developer settings → Fine-grained tokens → Generate.
-   Repository access: chỉ repo này. Permissions: Contents = Read and write.
-2. Mở app (bản đã cài trên iPhone) → ⚙︎ → dán token → OK.
+## Lịch chung: ai có link đều sửa được, lưu ngay
+1. https://console.firebase.google.com → Create project (gói Spark miễn phí).
+2. Build → Realtime Database → Create Database → chọn Singapore → Start in locked mode.
+3. Tab Rules: dán nội dung file `database.rules.json` → Publish.
+4. Copy Database URL (tab Data) vào `config.js`, commit.
+5. Mở app → ⚙︎ → Tạo link chung → Chia sẻ link lịch chung.
 
-Từ đó mỗi lần sửa, app tự ghi vào `data.json`; người có link mở lại app là thấy bản mới.
-Lưu ý: repo công khai nên lịch trình cũng công khai. Đừng đưa token cho ai.
+Người nhận mở link là sửa được, không cần tài khoản. Muốn cài lên iPhone thì "Thêm vào MH chính" từ chính link đó.
+Ai có link đều xoá được và không có lịch sử để khôi phục, nên chỉ gửi cho người đi cùng.
 
 ## Ảnh
 Mặc định lấy từ Wikimedia Commons (miễn phí): điểm nổi tiếng có nhiều ảnh, quán nhỏ thường chỉ có ảnh minh hoạ món.

@@ -14,86 +14,96 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const allCities = [...Object.keys(CITIES), ...Object.keys(OTHER_CITIES)];
 const cityAt = c => CITIES[c]?.at || OTHER_CITIES[c];
 
-// ---------- data ----------
-const empty = () => ({ updated: 0, rows: [], saved: [] });
-// Everything from storage or the network goes through here.
-function valid(d) {
-  if (!d || !Array.isArray(d.rows)) return null;
-  const items = a => (Array.isArray(a) ? a : []).map(i => ({ name: String(i?.name || ''), url: cleanUrl(i?.url) })).filter(i => i.name);
-  return {
-    updated: Number(d.updated) || 0,
-    rows: d.rows.map(r => ({ id: String(r.id || uid()), date: /^\d{4}-\d\d-\d\d$/.test(r.date) ? r.date : '', city: allCities.includes(r.city) ? r.city : '', places: items(r.places), foods: items(r.foods) })),
-    saved: items(d.saved),
-  };
+// ---------- data + live sharing (Firebase Realtime Database over REST) ----------
+const DB = CONFIG.databaseURL.replace(/\/+$/, '');
+const tripFrom = text => (String(text).match(/[?&]t=([A-Za-z0-9_-]{20,64})/) || [])[1];
+const tripId = DB ? tripFrom(location.search) || store.get('tripId', '') : '';
+if (tripId) {
+  store.set('tripId', tripId);
+  // Keep the id in the address so "Add to Home Screen" and copy-link carry it.
+  if (!tripFrom(location.search)) history.replaceState(null, '', `?t=${tripId}${location.hash}`);
 }
-let data = valid(store.get('trip')) || empty();
+const slot = tripId || 'local';
+localStorage.removeItem('token'); // left over from the old publish-to-GitHub flow
 
-// ---------- publish / sync (GitHub) ----------
-// Site at <user>.github.io/<repo>/ publishes to data.json in that repo.
-const gh = location.hostname.endsWith('.github.io')
-  ? { owner: location.hostname.split('.')[0], repo: location.pathname.split('/')[1] || location.hostname } : null;
-const api = () => `https://api.github.com/repos/${gh.owner}/${gh.repo}/contents/data.json`;
-const token = () => store.get('token', '');
-let readOnly = false, status = '', timer;
-
-function commit() {
-  data.updated = Date.now();
-  store.set('trip', data);
-  if (gh && token()) { store.set('dirty', true); status = 'Chưa đăng…'; clearTimeout(timer); timer = setTimeout(publish, 1500); }
-  render();
+// Rows typed before this version were saved as arrays; carry them over once.
+if (!store.get('server:local') && store.get('trip')) {
+  const old = store.get('trip'), tree = { rows: {}, saved: {} };
+  const keyed = list => Object.fromEntries((list || []).map(i => [uid(), { name: i.name, url: i.url }]));
+  (old.rows || []).forEach((r, pos) => { tree.rows[r.id || uid()] = { pos, date: r.date, city: r.city, places: keyed(r.places), foods: keyed(r.foods) }; });
+  tree.saved = keyed(old.saved);
+  store.set('server:local', tree);
 }
 
-async function fetchRemote() {
-  try { // API is fresh; the static copy is the fallback when the anonymous rate limit is hit
-    if (gh) {
-      const r = await fetch(api(), { cache: 'no-store', headers: { Accept: 'application/vnd.github.raw+json', ...(token() && { Authorization: 'Bearer ' + token() }) } });
-      if (r.ok) return valid(await r.json());
-    }
-    const r = await fetch('data.json', { cache: 'no-store' });
-    return r.ok ? valid(await r.json()) : null;
-  } catch { return null; }
+let server = store.get('server:' + slot) || {};   // last state known to be on the server (or the whole trip when local)
+let pending = store.get('pending:' + slot, []);   // edits not yet accepted by the server
+const current = () => pending.reduce(applyPatch, structuredClone(server));
+let data = toData(current(), allCities);
+const persist = () => { store.set('server:' + slot, server); store.set('pending:' + slot, pending); };
+
+let status = '', stale = false;
+const setStatus = s => { if (s !== status) { status = s; redraw(); } };
+// Re-rendering would close an open date picker or dropdown, so wait until it loses focus.
+function redraw() {
+  stale = !!document.activeElement?.matches('#view input, #view select');
+  if (!stale) render();
+}
+document.addEventListener('focusout', () => setTimeout(() => stale && redraw()));
+
+function refresh() {
+  const next = toData(current(), allCities);
+  if (JSON.stringify(next) === JSON.stringify(data)) return;
+  data = next; redraw(); fillWeatherCities();
 }
 
-let publishing = false;
-async function publish() {
-  if (publishing) { timer = setTimeout(publish, 1500); return; }
-  publishing = true;
-  const sending = data.updated;
+function save(patch) {
+  if (tripId) pending.push(patch); else applyPatch(server, patch);
+  persist(); refresh(); flush();
+}
+
+const endpoint = () => `${DB}/trips/${tripId}.json`;
+let flushing = false, retry;
+async function flush() {
+  if (!tripId || flushing) return;
+  flushing = true; clearTimeout(retry);
   try {
-    const headers = { Authorization: 'Bearer ' + token(), Accept: 'application/vnd.github+json' };
-    const cur = await fetch(api(), { headers, cache: 'no-store' });
-    if (!cur.ok && cur.status !== 404) throw new Error(cur.status);
-    let sha;
-    if (cur.ok) {
-      const file = await cur.json();
-      sha = file.sha;
-      const remote = valid(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(file.content.replace(/\n/g, '')), c => c.charCodeAt(0)))));
-      // Someone else (another device) published since we last synced: never overwrite silently.
-      if (remote?.updated && remote.updated !== store.get('synced', 0) &&
-          !confirm('Bản trên mạng khác với bản bạn đã đồng bộ (sửa từ máy khác?).\nOK = ghi đè bằng bản trên máy này.\nCancel = lấy bản trên mạng, bỏ bản trên máy này.')) {
-        data = remote; store.set('trip', data); store.set('synced', remote.updated); store.set('dirty', false); status = 'Đã lấy bản trên mạng'; render(); return;
-      }
+    while (pending.length) {
+      const r = await fetch(endpoint(), { method: 'PATCH', body: JSON.stringify(pending[0]) });
+      if (!r.ok) throw new Error(r.status);
+      applyPatch(server, pending.shift()); persist();
     }
-    const bytes = new TextEncoder().encode(JSON.stringify(data, null, 1));
-    const put = await fetch(api(), { method: 'PUT', headers, body: JSON.stringify({ message: 'Cập nhật lịch trình', sha, content: btoa(Array.from(bytes, b => String.fromCharCode(b)).join('')) }) });
-    if (!put.ok) throw new Error(put.status);
-    store.set('synced', sending);
-    if (data.updated === sending) { store.set('dirty', false); status = 'Đã đăng ✓'; }
+    setStatus('Đã lưu ✓');
   } catch (e) {
-    status = `Chưa đăng được (${e.message}). Bấm ⚙︎ để thử lại.`;
-  } finally { publishing = false; }
-  render();
+    setStatus(`Chưa lưu được (${e.message}), đang giữ trên máy và sẽ thử lại.`);
+    retry = setTimeout(flush, 5000);
+  } finally { flushing = false; }
 }
 
-async function sync() {
-  const remote = await fetchRemote();
-  if (token() && store.get('dirty', false)) return publish();
-  if (remote?.updated) {
-    readOnly = !token();
-    if (readOnly || remote.updated > data.updated) {
-      data = remote; store.set('trip', data); store.set('synced', remote.updated); render();
-    }
-  }
+let stream, lost;
+function listen() {
+  if (!tripId) return;
+  stream?.close();
+  stream = new EventSource(endpoint());
+  const on = isPatch => e => {
+    const { path, data: value } = JSON.parse(e.data);
+    if (!isPatch && path === '/') server = value || {};
+    else applyPatch(server, isPatch ? Object.fromEntries(Object.entries(value).map(([k, v]) => [`${path}/${k}`, v])) : { [path]: value });
+    persist(); refresh();
+  };
+  stream.addEventListener('put', on(false));
+  stream.addEventListener('patch', on(true));
+  stream.addEventListener('cancel', () => setStatus('Database từ chối đọc. Kiểm tra lại Rules.'));
+  stream.onopen = () => { clearTimeout(lost); lost = 0; if (status.startsWith('Mất kết nối')) setStatus(''); flush(); };
+  stream.onerror = () => { lost ||= setTimeout(() => setStatus('Mất kết nối, đang nối lại…'), 4000); };
+}
+
+function createSharedTrip() {
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => (b % 36).toString(36)).join('');
+  const patch = {};
+  for (const key of ['rows', 'saved']) for (const [k, v] of Object.entries(server[key] || {})) patch[`${key}/${k}`] = v;
+  store.set('pending:' + id, Object.keys(patch).length ? [patch] : []);
+  store.set('tripId', id);
+  location.assign('?t=' + id);
 }
 
 // ---------- dialog ----------
@@ -115,32 +125,32 @@ const linkFields = (label, placeholder) => [
 // ---------- tab 1: itinerary ----------
 function cell(row, key, label) {
   return h('td', {},
-    row[key].map((it, i) => h('div', { className: 'item' },
+    row[key].map(it => h('div', { className: 'item' },
       link(it.name, it.url || mapsSearch(`${it.name} ${row.city || 'Japan'}`)),
-      !readOnly && h('button', { className: 'x', ariaLabel: 'Xoá ' + it.name, onclick: () => confirm(`Xoá "${it.name}"?`) && (row[key].splice(i, 1), commit()) }, '✕'))),
-    !readOnly && h('button', { className: 'add', ariaLabel: 'Thêm ' + label, onclick: () => ask('Thêm ' + label, linkFields('Tên', 'Link Google Map'), v => {
+      h('button', { className: 'x', ariaLabel: 'Xoá ' + it.name, onclick: () => confirm(`Xoá "${it.name}"?`) && save({ [`rows/${row.id}/${key}/${it.id}`]: null }) }, '✕'))),
+    h('button', { className: 'add', ariaLabel: 'Thêm ' + label, onclick: () => ask('Thêm ' + label, linkFields('Tên', 'Link Google Map'), v => {
       if (!v.name) return;
-      row[key].push({ name: v.name, url: cleanUrl(v.url) }); commit();
+      save({ [`rows/${row.id}/${key}/${uid()}`]: { name: v.name, url: cleanUrl(v.url) } });
     }) }, '+'));
 }
 
 function planView() {
   const head = h('div', { className: 'head' }, h('h2', {}, 'Lịch trình'),
-    !readOnly && h('button', { onclick: () => { data.rows.push({ id: uid(), date: '', city: data.rows.at(-1)?.city || 'Tokyo', places: [], foods: [] }); commit(); } }, '+ Ngày'),
-    h('button', { className: 'primary', onclick: () => { data.rows = sortByDate(data.rows); readOnly ? render() : commit(); } }, '↕ Sắp xếp'));
+    h('button', { onclick: () => save({ [`rows/${uid()}`]: { pos: Date.now(), date: '', city: data.rows.at(-1)?.city || 'Tokyo' } }) }, '+ Ngày'),
+    h('button', { className: 'primary', onclick: () => save(Object.fromEntries(sortByDate(data.rows).map((r, i) => [`rows/${r.id}/pos`, i]))) }, '↕ Sắp xếp'));
   const rows = data.rows.map(row => {
-    const date = h('input', { type: 'date', value: row.date, disabled: readOnly, ariaLabel: 'Ngày' });
-    date.onchange = () => { row.date = date.value; commit(); };
-    const city = h('select', { disabled: readOnly, ariaLabel: 'Thành phố' }, ['', ...allCities].map(c => h('option', { value: c }, c || '—')));
+    const date = h('input', { type: 'date', value: row.date, ariaLabel: 'Ngày' });
+    date.onchange = () => save({ [`rows/${row.id}/date`]: date.value });
+    const city = h('select', { ariaLabel: 'Thành phố' }, ['', ...allCities].map(c => h('option', { value: c }, c || '—')));
     city.value = row.city;
-    city.onchange = () => { row.city = city.value; commit(); fillWeatherCities(); };
+    city.onchange = () => save({ [`rows/${row.id}/city`]: city.value });
     return h('tr', {},
-      h('td', {}, date, !readOnly && h('button', { className: 'x', onclick: () => confirm('Xoá cả ngày này?') && (data.rows = data.rows.filter(r => r !== row), commit()) }, '✕ xoá ngày')),
+      h('td', {}, date, h('button', { className: 'x', onclick: () => confirm('Xoá cả ngày này?') && save({ [`rows/${row.id}`]: null }) }, '✕ xoá ngày')),
       h('td', {}, city), cell(row, 'places', 'địa điểm'), cell(row, 'foods', 'quán ăn'));
   });
   return [head,
     h('table', {}, h('thead', {}, h('tr', {}, ['Ngày', 'Thành phố', 'Địa điểm', 'Ăn uống'].map(t => h('th', {}, t)))), h('tbody', {}, rows)),
-    !rows.length && h('p', { className: 'empty' }, readOnly ? 'Chưa có lịch trình.' : 'Bấm “+ Ngày” để bắt đầu.')];
+    !rows.length && h('p', { className: 'empty' }, 'Bấm “+ Ngày” để bắt đầu.')];
 }
 
 // ---------- photos ----------
@@ -291,11 +301,11 @@ function refView() {
     section('Bộ lọc', chips('app', Object.keys(APPS)), chips('topic', Object.keys(TOPICS)), chips('city', cities)),
     section('Link đã lưu',
       saved.map(s => card(s.name, appOf(s.url), link('Mở', s.url, 'btn'),
-        !readOnly && h('button', { onclick: () => confirm(`Xoá "${s.name}"?`) && (data.saved.splice(data.saved.indexOf(s), 1), commit()) }, 'Xoá'))),
-      !readOnly && h('button', { className: 'add', onclick: () => ask('Lưu video / bài viết', linkFields('Tên', 'Link TikTok / Facebook / Instagram'), v => {
+        h('button', { onclick: () => confirm(`Xoá "${s.name}"?`) && save({ [`saved/${s.id}`]: null }) }, 'Xoá'))),
+      h('button', { className: 'add', onclick: () => ask('Lưu video / bài viết', linkFields('Tên', 'Link TikTok / Facebook / Instagram'), v => {
         const url = cleanUrl(v.url);
         if (!v.name || !url) return alert('Cần có tên và link bắt đầu bằng http.');
-        data.saved.push({ name: v.name, url }); commit();
+        save({ [`saved/${uid()}`]: { name: v.name, url } });
       }) }, '+ Dán link hay vừa thấy')),
     ...(filter.city ? [filter.city] : cities).map(c => section(c,
       Object.keys(TOPICS).filter(t => !filter.topic || t === filter.topic).map(t => card(t, null,
@@ -308,7 +318,7 @@ const VIEWS = { plan: planView, places: placesView, shop: shopView, ref: refView
 let tab = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'plan';
 
 function render() {
-  const note = [readOnly && 'Chế độ xem · lịch tự cập nhật', status].filter(Boolean).join(' · ');
+  const note = [tripId && 'Lịch chung', status].filter(Boolean).join(' · ');
   $('#view').replaceChildren(...[note && h('p', { className: 'mute' }, note), ...VIEWS[tab]()].flat(Infinity).filter(Boolean));
   document.querySelectorAll('#tabs button').forEach(b => b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'));
 }
@@ -326,23 +336,24 @@ setTheme(store.get('theme') || (matchMedia('(prefers-color-scheme: dark)').match
 $('#theme').onclick = () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; store.set('theme', t); setTheme(t); };
 
 $('#settings').onclick = () => {
+  const url = location.origin + location.pathname + (tripId ? '?t=' + tripId : '');
   const share = h('button', { type: 'button', onclick: async () => {
-    const url = location.origin + location.pathname;
     try { navigator.share ? await navigator.share({ title: document.title, url }) : (await navigator.clipboard.writeText(url), alert('Đã copy link')); } catch { /* user closed the share sheet */ }
-  } }, 'Chia sẻ link app');
+  } }, tripId ? 'Chia sẻ link lịch chung' : 'Chia sẻ link app');
   ask('Cài đặt & chia sẻ',
-    [gh && { name: 'token', label: 'Mã chủ sở hữu (GitHub token), chỉ người được sửa mới cần', type: 'password', value: token() },
+    [DB && { name: 'join', label: 'Mở lịch chung: dán link được gửi', placeholder: 'https://…?t=…' },
       { name: 'gkey', label: 'Google Maps API key để lấy ảnh từ Google Maps (không bắt buộc, chỉ lưu trên máy này)', type: 'password', value: gkey() }].filter(Boolean),
-    (v => {
+    v => {
       store.set('gkey', v.gkey); photoCache.clear();
-      if (!gh) return render();
-      store.set('token', v.token); readOnly = false; status = '';
-      if (v.token) { if (data.updated && data.updated !== store.get('synced', 0)) store.set('dirty', true); sync(); render(); }
-      else { store.set('dirty', false); render(); sync(); }
-    }),
-    [h('div', { className: 'links' }, share),
-      h('p', { className: 'mute' }, 'iPhone: mở link bằng Safari → nút Chia sẻ → “Thêm vào MH chính”.'),
-      !gh && h('p', { className: 'mute' }, 'App chưa được đưa lên GitHub Pages nên dữ liệu chỉ nằm trên máy này.')].filter(Boolean));
+      const id = tripFrom(v.join);
+      if (id) return location.assign('?t=' + id);
+      if (v.join) alert('Link này không có mã lịch chung.');
+      render();
+    },
+    [h('div', { className: 'links' }, DB && !tripId && h('button', { type: 'button', className: 'primary', onclick: createSharedTrip }, 'Tạo link chung'), share),
+      tripId && h('p', { className: 'mute' }, 'Ai có link này đều sửa và xoá được lịch trình.'),
+      !DB && h('p', { className: 'mute' }, 'Chưa bật lịch chung (xem README), dữ liệu chỉ nằm trên máy này.'),
+      h('p', { className: 'mute' }, 'iPhone: mở link bằng Safari → nút Chia sẻ → “Thêm vào MH chính”.')].filter(Boolean));
 };
 
 // ---------- weather (Open-Meteo, no key) ----------
@@ -386,7 +397,9 @@ $('#wcity').onchange = () => { store.set('wcity', $('#wcity').value); loadWeathe
 new ResizeObserver(() => document.documentElement.style.setProperty('--top', $('#top').offsetHeight + 'px')).observe($('#top'));
 render();
 fillWeatherCities();
-const refresh = () => { if (!$('#dlg').open) sync().then(fillWeatherCities); };
-refresh();
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); loadWeather(); } });
+listen();
+flush();
+// iOS drops connections in the background, so reconnect on return.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { listen(); flush(); loadWeather(); } });
+addEventListener('online', () => { listen(); flush(); });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
