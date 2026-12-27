@@ -194,6 +194,7 @@ async function photosFor(query) {
   try { store.set('flickr:' + query, items); } catch { /* storage full: just not cached */ }
   return items;
 }
+const seen = new IntersectionObserver(entries => entries.filter(e => e.isIntersecting).forEach(e => { seen.unobserve(e.target); e.target.load(); }), { rootMargin: '150px' });
 function lazy(fill, now) {
   const box = h('div', {});
   const load = async () => {
@@ -204,13 +205,16 @@ function lazy(fill, now) {
       box.replaceChildren(h('button', { className: 'add', onclick: load }, `${why}. Thử lại`));
     }
   };
-  if (now) load(); else box.append(h('button', { className: 'add', onclick: load }, '📷 Xem 3 ảnh'));
+  // Registered: load as the card scrolls into view. Unregistered has only 10 a day, so wait for a tap.
+  if (now) load();
+  else if (data.ov) { box.load = load; seen.observe(box); }
+  else box.append(h('button', { className: 'add', onclick: load }, '📷 Xem 3 ảnh'));
   return box;
 }
 
 const thumb = (src, by, href, alt, text) => h('a', { href, target: '_blank', rel: 'noopener', title: text || by },
   h('img', { src, alt, loading: 'lazy' }), text && h('span', {}, text), h('small', {}, by));
-// Already searched: show at once. Otherwise wait for a tap.
+// Already searched: show at once.
 const photoResults = (name, city) => {
   const query = `${name} ${city}`;
   return lazy(async () => {
@@ -379,6 +383,7 @@ const VIEWS = { plan: planView, places: placesView, shop: shopView, ref: refView
 let tab = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'plan';
 
 function render() {
+  seen.disconnect();
   const note = [tripId && 'Lịch chung', status].filter(Boolean).join(' · ');
   $('#view').replaceChildren(...[note && h('p', { className: 'mute' }, note), ...VIEWS[tab]()].flat(Infinity).filter(Boolean));
   document.querySelectorAll('#tabs button').forEach(b => b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'));
