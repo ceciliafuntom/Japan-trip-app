@@ -24,7 +24,7 @@ if (tripId) {
   if (!tripFrom(location.search)) history.replaceState(null, '', `?t=${tripId}${location.hash}`);
 }
 const slot = tripId || 'local';
-localStorage.removeItem('token'); // left over from the old publish-to-GitHub flow
+localStorage.removeItem('token'); localStorage.removeItem('gkey'); // left over from earlier versions
 
 // Rows typed before this version were saved as arrays; carry them over once.
 if (!store.get('server:local') && store.get('trip')) {
@@ -38,7 +38,7 @@ if (!store.get('server:local') && store.get('trip')) {
 let server = store.get('server:' + slot) || {};   // last state known to be on the server (or the whole trip when local)
 let pending = store.get('pending:' + slot, []);   // edits not yet accepted by the server
 const current = () => pending.reduce(applyPatch, structuredClone(server));
-const snapshot = () => { const tree = current(); return { ...toData(tree, allCities), gkey: typeof tree.gkey === 'string' ? tree.gkey : '' }; };
+const snapshot = () => toData(current(), allCities);
 let data = snapshot();
 const persist = () => { store.set('server:' + slot, server); store.set('pending:' + slot, pending); };
 
@@ -102,7 +102,6 @@ function createSharedTrip() {
   const id = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => (b % 36).toString(36)).join('');
   const patch = {};
   for (const key of ['rows', 'saved']) for (const [k, v] of Object.entries(server[key] || {})) patch[`${key}/${k}`] = v;
-  if (gkey()) patch.gkey = gkey();
   store.set('pending:' + id, Object.keys(patch).length ? [patch] : []);
   store.set('tripId', id);
   location.assign('?t=' + id);
@@ -155,42 +154,34 @@ function planView() {
     !rows.length && h('p', { className: 'empty' }, 'Bấm “+ Ngày” để bắt đầu.')];
 }
 
-// ---------- photos: 3 YouTube video thumbnails per place (free key, no billing) ----------
-// Instagram/Facebook/TikTok have no search API, so those stay as links.
-const gkey = () => data.gkey || store.get('gkey', '');
-const getJson = async (url, opts) => {
-  const r = await fetch(url, opts);
-  if (!r.ok) throw new Error((await r.json().catch(() => null))?.error?.message || r.status);
-  return r.json();
-};
-const decode = text => new DOMParser().parseFromString(String(text), 'text/html').documentElement.textContent; // inert: no scripts run
+// ---------- photos: 3 real Flickr photos per place, found through Openverse (free, no key) ----------
+const getJson = async url => { const r = await fetch(url); if (!r.ok) throw new Error(r.status); return r.json(); };
 
-async function searchVideos(query) {
-  const { items = [] } = await getJson('https://www.googleapis.com/youtube/v3/search?' + new URLSearchParams({
-    part: 'snippet', type: 'video', maxResults: 3, safeSearch: 'moderate', relevanceLanguage: 'vi', q: query, key: gkey() }));
-  return items.map(v => ({ title: decode(v.snippet.title), by: decode(v.snippet.channelTitle),
-    src: cleanUrl(v.snippet.thumbnails?.medium?.url), url: 'https://www.youtube.com/watch?v=' + encodeURIComponent(v.id.videoId) }));
+async function searchFlickr(query) {
+  const { results = [] } = await getJson('https://api.openverse.org/v1/images/?' + new URLSearchParams({ q: query, source: 'flickr', page_size: 3 }));
+  return results.map(x => ({ src: cleanUrl(x.url).replace(/_b\.jpg$/, '_n.jpg'), page: cleanUrl(x.foreign_landing_url), // _n = Flickr's 320px size
+    by: `© ${x.creator || 'Flickr'}${x.license ? ' · CC ' + String(x.license).toUpperCase() : ''}` })).filter(x => x.src);
 }
-
-// One search costs 100 of the 10,000 free daily units, so keep results for a week (YouTube allows up to 30 days).
+// The free service is rate limited, so keep results for a week.
 const WEEK = 7 * 864e5;
-async function videosFor(query) {
-  const hit = store.get('yt:' + query);
-  if (hit && Date.now() - hit.at < WEEK) return hit.items;
-  const items = await searchVideos(query);
-  try { store.set('yt:' + query, { at: Date.now(), items }); } catch { /* storage full: just not cached */ }
-  return items;
+async function photosFor(queries) {
+  for (const q of queries) {
+    const hit = store.get('flickr:' + q);
+    const items = hit && Date.now() - hit.at < WEEK ? hit.items : await searchFlickr(q);
+    if (items !== hit?.items) try { store.set('flickr:' + q, { at: Date.now(), items }); } catch { /* storage full: just not cached */ }
+    if (items.length) return items;
+  }
+  return [];
 }
 // Fetch only when the box scrolls into view: every search and photo counts against the quota.
 const seen = new IntersectionObserver(entries => entries.filter(e => e.isIntersecting).forEach(e => { seen.unobserve(e.target); e.target.load(); }), { rootMargin: '150px' });
 function lazy(fill) {
   const box = h('div', {});
-  if (!gkey()) return box;
   box.load = async () => {
     box.replaceChildren(h('span', { className: 'mute' }, 'Đang tìm…'));
     try { box.replaceChildren(...[await fill()].flat(Infinity).filter(Boolean)); }
     catch (e) {
-      const why = /quota/i.test(e.message) ? 'Hết lượt tìm ảnh hôm nay, mai thử lại' : `Lỗi: ${decode(e.message)}`;
+      const why = e.message === '429' ? 'Nguồn ảnh đang giới hạn lượt, thử lại sau' : 'Không tải được ảnh';
       box.replaceChildren(h('button', { onclick: box.load }, `${why}. Thử lại`));
     }
   };
@@ -200,12 +191,12 @@ function lazy(fill) {
 
 const thumb = (src, by, href, alt, text) => h('a', { href, target: '_blank', rel: 'noopener', title: text || by },
   h('img', { src, alt, loading: 'lazy' }), text && h('span', {}, text), h('small', {}, by));
-const videoResults = query => lazy(async () => {
-  const list = await videosFor(query);
-  return list.length ? h('div', { className: 'photos videos' }, list.map(v => thumb(v.src, v.by, v.url, v.title, v.title)))
-    : h('span', { className: 'mute' }, 'Chưa tìm được ảnh.');
+// Exact name first; a second, looser search only when that finds nothing.
+const photoResults = (name, city) => lazy(async () => {
+  const list = await photosFor([`${name} ${city}`.trim(), name]);
+  return list.length ? h('div', { className: 'photos' }, list.map(x => thumb(x.src, x.by, x.page || x.src, `${name} (${x.by})`)))
+    : h('span', { className: 'mute' }, 'Flickr chưa có ảnh nơi này. Bấm Google Map để xem.');
 });
-const keyNotice = () => !gkey() && h('p', { className: 'notice' }, 'Chưa có ảnh: cần YouTube API key (miễn phí). Bấm ⚙︎ để dán (cách lấy trong README).');
 
 const chipRow = (state, key, options) => h('div', { className: 'chips' }, options.map(([value, text]) =>
   h('button', { ariaPressed: String(state[key] === value), onclick: () => { state[key] = value; render(); } }, text)));
@@ -230,7 +221,7 @@ function placesView() {
   const chips = [chipRow(placeFilter, 'sort', [['big', 'Nổi tiếng trước'], ['near', 'Gần chỗ tao đi']]),
     chipRow(placeFilter, 'type', [['', 'Tất cả'], ['food', 'Ăn uống'], ['see', 'Tham quan']]),
     cities.length > 1 && chipRow(placeFilter, 'city', allOf(cities))];
-  return [keyNotice(), chips, ...data.rows.filter(r => !placeFilter.city || r.city === placeFilter.city).map(row => {
+  return [chips, ...data.rows.filter(r => !placeFilter.city || r.city === placeFilter.city).map(row => {
     const city = CITIES[row.city], points = spots(row.city);
     const have = [...row.places, ...row.foods].map(i => plain(i.name));
     const fresh = ([name]) => !have.some(n => n.includes(plain(name)) || plain(name).includes(n));
@@ -242,14 +233,14 @@ function placesView() {
       .map(x => {
         const url = mapsSearch(`${x[0]} ${row.city}`);
         const el = card([score(x) ? '' : '★ ', link(x[0], url)], `${x[2]} · ${x[1]}${kmText(distance(points, x[1]))}`, link('Google Map', url, 'btn'));
-        el.append(videoResults(`${x[0]} ${row.city}`));
+        el.append(photoResults(x[0], row.city));
         return el;
       });
     const mine = (list, icon) => list.map(i => {
       const url = i.url || mapsSearch(`${i.name} ${row.city}`);
       const el = card([icon + ' ', link(i.name, url)], null, link('Google Map', url, 'btn'),
         link('Ăn gì gần đây', mapsSearch(`restaurants near ${i.name} ${row.city}`), 'btn'));
-      el.append(videoResults(`${i.name} ${row.city || 'Japan'}`));
+      el.append(photoResults(i.name, row.city || 'Japan'));
       return el;
     });
     return section(`${fmtDate(row.date)}${row.city ? ' · ' + row.city : ''}`,
@@ -277,7 +268,7 @@ function shopView() {
   if (!cities.length) return [h('p', { className: 'empty' }, 'Chọn thành phố trong Lịch trình để xem chỗ mua sắm.')];
   const chips = h('div', { className: 'chips' }, [['big', 'To & nổi tiếng trước'], ['near', 'Gần chỗ tao đi']].map(([k, t]) =>
     h('button', { ariaPressed: String(shopSort === k), onclick: () => { shopSort = k; render(); } }, t)));
-  return [keyNotice(), chips, ...cities.map(c => {
+  return [chips, ...cities.map(c => {
     const at = spots(c);
     let list = (CITIES[c]?.shop || []).map(([name, area, note]) => ({ name, area, note, d: distance(at, area) }));
     if (shopSort === 'near') list = [...list].sort((a, b) => (a.d ?? 1e9) - (b.d ?? 1e9));
@@ -285,7 +276,7 @@ function shopView() {
       shopSort === 'near' && !at.length && h('p', { className: 'mute' }, 'Chưa xác định được vị trí các điểm bạn nhập, nên giữ thứ tự nổi tiếng. Dán link Maps dạng dài (có @toạ-độ) để tính khoảng cách.'),
       list.map(s => {
         const el = card(link(s.name, mapsSearch(`${s.name} ${c}`)), `${s.note} · ${s.area}${kmText(s.d)}`, link('Google Map', mapsSearch(`${s.name} ${c}`), 'btn'));
-        el.append(videoResults(`${s.name} ${c}`));
+        el.append(photoResults(s.name, c));
         return el;
       }),
       h('div', { className: 'links' }, link(`Xem tất cả chỗ mua sắm ở ${c}`, mapsSearch(`shopping in ${c} Japan`), 'btn')));
@@ -326,11 +317,12 @@ function refView() {
   const topics = Object.keys(TOPICS).filter(t => !filter.topic || t === filter.topic);
   const saved = data.saved.filter(s => !filter.app || appOf(s.url) === filter.app);
 
-  const explore = (title, subject, icon, only) => {
+  const explore = (title, city, icon, only) => {
+    const subject = title.startsWith('Khám phá') ? city : `${title} ${city}`;
     const list = only && !filter.topic ? only : topics;
     const words = list.flatMap(t => TOPICS[t]).map(k => k.replace('{x}', subject));
     const el = h('div', { className: 'card' }, h('h3', {}, `${icon} ${title}`));
-    el.append(videoResults(`${subject} ${TOPICS[list[0]][0].replace('{x}', '').trim()}`),
+    el.append(subject === city ? photoResults(city, 'Japan') : photoResults(title, city),
       ...apps.map(a => h('div', { className: 'keywords' }, h('b', {}, a), h('div', { className: 'chips' },
         words.map(w => link(w.replace(subject, '').trim(), APPS[a](w), 'btn'))))));
     return el;
@@ -339,7 +331,6 @@ function refView() {
   const done = new Set();
   const once = key => !done.has(key) && done.add(key);
   return [
-    keyNotice(),
     section('Bộ lọc', chipRow(filter, 'app', allOf(Object.keys(APPS))), chipRow(filter, 'topic', allOf(Object.keys(TOPICS))), chipRow(filter, 'city', allOf(cities))),
     section('Link đã lưu',
       saved.map(s => {
@@ -355,8 +346,8 @@ function refView() {
       }) }, '+ Dán link hay vừa thấy')),
     ...(filter.city ? [filter.city] : cities).map(c => section(c,
       rows.filter(r => r.city === c).flatMap(r => [
-        ...r.places.filter(i => once(c + i.name)).map(i => explore(i.name, `${i.name} ${c}`, '📍', ['Địa điểm đi', 'Góc chụp ảnh'])),
-        ...r.foods.filter(i => once(c + i.name)).map(i => explore(i.name, `${i.name} ${c}`, '🍜', ['Ăn chơi']))]),
+        ...r.places.filter(i => once(c + i.name)).map(i => explore(i.name, c, '📍', ['Địa điểm đi', 'Góc chụp ảnh'])),
+        ...r.foods.filter(i => once(c + i.name)).map(i => explore(i.name, c, '🍜', ['Ăn chơi']))]),
       explore(`Khám phá thêm ${c}`, c, '🧭'))),
   ];
 }
@@ -390,11 +381,8 @@ $('#settings').onclick = () => {
     try { navigator.share ? await navigator.share({ title: document.title, url }) : (await navigator.clipboard.writeText(url), alert('Đã copy link')); } catch { /* user closed the share sheet */ }
   } }, tripId ? 'Chia sẻ link lịch chung' : 'Chia sẻ link app');
   ask('Cài đặt & chia sẻ',
-    [DB && { name: 'join', label: 'Mở lịch chung: dán link được gửi', placeholder: 'https://…?t=…' },
-      { name: 'gkey', label: tripId ? 'YouTube API key (ảnh). Cả nhóm có link lịch chung sẽ dùng chung key này' : 'YouTube API key (ảnh)', type: 'password', value: gkey() }].filter(Boolean),
+    DB ? [{ name: 'join', label: 'Mở lịch chung: dán link được gửi', placeholder: 'https://…?t=…' }] : [],
     v => {
-      store.set('gkey', v.gkey);
-      if (tripId && v.gkey !== data.gkey) save({ gkey: v.gkey || null });
       const id = tripFrom(v.join);
       if (id) return location.assign('?t=' + id);
       if (v.join) alert('Link này không có mã lịch chung.');
