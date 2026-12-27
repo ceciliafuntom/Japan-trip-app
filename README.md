@@ -21,6 +21,8 @@ Ai có link đều xoá được và không có lịch sử để khôi phục, 
 ## Ảnh
 Mỗi nơi hiện tối đa 3 ảnh Flickr (giấy phép CC, ghi tên tác giả), tìm qua Openverse: miễn phí, không cần key.
 Bấm "Xem 3 ảnh" để tìm. Không đăng ký thì chỉ được 10 lượt tìm mỗi ngày cho mỗi mạng; ảnh đã tìm được máy nhớ lại.
+Muốn nhiều lượt hơn: ⚙︎ → nhập email → OK → bấm link xác nhận trong email Openverse gửi. Làm một lần;
+mã đăng ký được lưu trong lịch chung nên cả nhóm dùng chung.
 Quán nhỏ có thể không có ảnh.
 
 ## Sửa gợi ý quán / chỗ mua sắm

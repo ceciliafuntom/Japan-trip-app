@@ -38,7 +38,8 @@ if (!store.get('server:local') && store.get('trip')) {
 let server = store.get('server:' + slot) || {};   // last state known to be on the server (or the whole trip when local)
 let pending = store.get('pending:' + slot, []);   // edits not yet accepted by the server
 const current = () => pending.reduce(applyPatch, structuredClone(server));
-const snapshot = () => toData(current(), allCities);
+// ov = the Openverse app registration, shared with everyone on the trip.
+const snapshot = () => { const tree = current(), ov = tree.ov; return { ...toData(tree, allCities), ov: typeof ov?.id === 'string' && typeof ov?.secret === 'string' ? ov : null }; };
 let data = snapshot();
 const persist = () => { store.set('server:' + slot, server); store.set('pending:' + slot, pending); };
 
@@ -102,6 +103,7 @@ function createSharedTrip() {
   const id = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => (b % 36).toString(36)).join('');
   const patch = {};
   for (const key of ['rows', 'saved']) for (const [k, v] of Object.entries(server[key] || {})) patch[`${key}/${k}`] = v;
+  if (server.ov) patch.ov = server.ov;
   store.set('pending:' + id, Object.keys(patch).length ? [patch] : []);
   store.set('tripId', id);
   location.assign('?t=' + id);
@@ -155,14 +157,35 @@ function planView() {
 }
 
 // ---------- photos: 3 real Flickr photos per place, found through Openverse (free, no key) ----------
-const getJson = async url => { const r = await fetch(url); if (!r.ok) throw new Error(r.status); return r.json(); };
+const getJson = async (url, opts) => { const r = await fetch(url, opts); if (!r.ok) throw new Error(r.status); return r.json(); };
+const OV = 'https://api.openverse.org/v1/';
+
+// The email goes only to Openverse; we keep just the id and secret it returns.
+async function registerOpenverse(email) {
+  const app = await getJson(OV + 'auth_tokens/register/', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'japan-trip-' + uid(), description: 'Personal Japan trip planner that shows Creative Commons photos of places.', email }) });
+  save({ ov: { id: app.client_id, secret: app.client_secret } });
+}
+async function authHeader() {
+  if (!data.ov) return {};
+  let t = store.get('ovToken');
+  if (t?.id !== data.ov.id || Date.now() > t.until) {
+    const r = await getJson(OV + 'auth_tokens/token/', { method: 'POST',
+      body: new URLSearchParams({ grant_type: 'client_credentials', client_id: data.ov.id, client_secret: data.ov.secret }) });
+    t = { id: data.ov.id, token: r.access_token, until: Date.now() + (r.expires_in - 60) * 1000 };
+    store.set('ovToken', t);
+  }
+  return { Authorization: 'Bearer ' + t.token };
+}
 
 async function searchFlickr(query) {
-  const { results = [] } = await getJson('https://api.openverse.org/v1/images/?' + new URLSearchParams({ q: query, source: 'flickr', page_size: 3 }));
+  const headers = await authHeader().catch(() => ({})); // bad registration: still try without it
+  const { results = [] } = await getJson(OV + 'images/?' + new URLSearchParams({ q: query, source: 'flickr', page_size: 3 }), { headers })
+    .catch(e => { if (e.message === '401') localStorage.removeItem('ovToken'); throw e; });
   return results.map(x => ({ src: cleanUrl(x.url).replace(/_b\.jpg$/, '_n.jpg'), page: cleanUrl(x.foreign_landing_url), // _n = Flickr's 320px size
     by: `© ${x.creator || 'Flickr'}${x.license ? ' · CC ' + String(x.license).toUpperCase() : ''}` })).filter(x => x.src);
 }
-// shortcut: anonymous Openverse allows only 10 searches a day per network, so search on tap and keep results for good; register an API key if that is too few.
+// Without a registration Openverse allows only 10 searches a day per network, so search on tap and keep results for good.
 const saved = query => store.get('flickr:' + query);
 async function photosFor(query) {
   const hit = saved(query);
@@ -177,7 +200,7 @@ function lazy(fill, now) {
     box.replaceChildren(h('span', { className: 'mute' }, 'Đang tìm…'));
     try { box.replaceChildren(...[await fill()].flat(Infinity).filter(Boolean)); }
     catch (e) {
-      const why = e.message === '429' ? 'Hết lượt tìm ảnh miễn phí hôm nay (10 lượt/ngày)' : 'Không tải được ảnh';
+      const why = e.message !== '429' ? 'Không tải được ảnh' : data.ov ? 'Hết lượt tìm ảnh (mới đăng ký thì bấm link xác nhận trong email)' : 'Hết 10 lượt tìm ảnh hôm nay, đăng ký thêm lượt ở ⚙︎';
       box.replaceChildren(h('button', { className: 'add', onclick: load }, `${why}. Thử lại`));
     }
   };
@@ -379,8 +402,12 @@ $('#settings').onclick = () => {
     try { navigator.share ? await navigator.share({ title: document.title, url }) : (await navigator.clipboard.writeText(url), alert('Đã copy link')); } catch { /* user closed the share sheet */ }
   } }, tripId ? 'Chia sẻ link lịch chung' : 'Chia sẻ link app');
   ask('Cài đặt & chia sẻ',
-    DB ? [{ name: 'join', label: 'Mở lịch chung: dán link được gửi', placeholder: 'https://…?t=…' }] : [],
+    [DB && { name: 'join', label: 'Mở lịch chung: dán link được gửi', placeholder: 'https://…?t=…' },
+      { name: 'email', type: 'email', label: data.ov ? 'Đã đăng ký ảnh ✓ (nhập email nếu muốn đăng ký lại)' : 'Thêm lượt tìm ảnh: nhập email để đăng ký miễn phí với Openverse', placeholder: 'email của bạn' }].filter(Boolean),
     v => {
+      if (v.email) registerOpenverse(v.email)
+        .then(() => alert('Đã đăng ký. Mở email từ Openverse và bấm link xác nhận thì mới được thêm lượt.'))
+        .catch(e => alert(`Chưa đăng ký được (lỗi ${e.message}). Thử lại sau.`));
       const id = tripFrom(v.join);
       if (id) return location.assign('?t=' + id);
       if (v.join) alert('Link này không có mã lịch chung.');
