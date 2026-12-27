@@ -20,7 +20,8 @@ Ai có link đều xoá được và không có lịch sử để khôi phục, 
 
 ## Ảnh
 Mỗi nơi hiện tối đa 3 ảnh Flickr (giấy phép CC, ghi tên tác giả), tìm qua Openverse: miễn phí, không cần key.
-Quán nhỏ có thể không có ảnh. Dịch vụ giới hạn số lượt, nên mỗi máy nhớ kết quả 7 ngày.
+Bấm "Xem 3 ảnh" để tìm. Không đăng ký thì chỉ được 10 lượt tìm mỗi ngày cho mỗi mạng; ảnh đã tìm được máy nhớ lại.
+Quán nhỏ có thể không có ảnh.
 
 ## Sửa gợi ý quán / chỗ mua sắm
 Sửa `data.js`. Kiểm tra logic: `node test.js`.

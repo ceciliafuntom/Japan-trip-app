@@ -162,41 +162,40 @@ async function searchFlickr(query) {
   return results.map(x => ({ src: cleanUrl(x.url).replace(/_b\.jpg$/, '_n.jpg'), page: cleanUrl(x.foreign_landing_url), // _n = Flickr's 320px size
     by: `© ${x.creator || 'Flickr'}${x.license ? ' · CC ' + String(x.license).toUpperCase() : ''}` })).filter(x => x.src);
 }
-// The free service is rate limited, so keep results for a week.
-const WEEK = 7 * 864e5;
-async function photosFor(queries) {
-  for (const q of queries) {
-    const hit = store.get('flickr:' + q);
-    const items = hit && Date.now() - hit.at < WEEK ? hit.items : await searchFlickr(q);
-    if (items !== hit?.items) try { store.set('flickr:' + q, { at: Date.now(), items }); } catch { /* storage full: just not cached */ }
-    if (items.length) return items;
-  }
-  return [];
+// shortcut: anonymous Openverse allows only 10 searches a day per network, so search on tap and keep results for good; register an API key if that is too few.
+const saved = query => store.get('flickr:' + query);
+async function photosFor(query) {
+  const hit = saved(query);
+  if (hit) return hit;
+  const items = await searchFlickr(query);
+  try { store.set('flickr:' + query, items); } catch { /* storage full: just not cached */ }
+  return items;
 }
-// Fetch only when the box scrolls into view: every search and photo counts against the quota.
-const seen = new IntersectionObserver(entries => entries.filter(e => e.isIntersecting).forEach(e => { seen.unobserve(e.target); e.target.load(); }), { rootMargin: '150px' });
-function lazy(fill) {
+function lazy(fill, now) {
   const box = h('div', {});
-  box.load = async () => {
+  const load = async () => {
     box.replaceChildren(h('span', { className: 'mute' }, 'Đang tìm…'));
     try { box.replaceChildren(...[await fill()].flat(Infinity).filter(Boolean)); }
     catch (e) {
-      const why = e.message === '429' ? 'Nguồn ảnh đang giới hạn lượt, thử lại sau' : 'Không tải được ảnh';
-      box.replaceChildren(h('button', { onclick: box.load }, `${why}. Thử lại`));
+      const why = e.message === '429' ? 'Hết lượt tìm ảnh miễn phí hôm nay (10 lượt/ngày)' : 'Không tải được ảnh';
+      box.replaceChildren(h('button', { className: 'add', onclick: load }, `${why}. Thử lại`));
     }
   };
-  seen.observe(box);
+  if (now) load(); else box.append(h('button', { className: 'add', onclick: load }, '📷 Xem 3 ảnh'));
   return box;
 }
 
 const thumb = (src, by, href, alt, text) => h('a', { href, target: '_blank', rel: 'noopener', title: text || by },
   h('img', { src, alt, loading: 'lazy' }), text && h('span', {}, text), h('small', {}, by));
-// Exact name first; a second, looser search only when that finds nothing.
-const photoResults = (name, city) => lazy(async () => {
-  const list = await photosFor([`${name} ${city}`.trim(), name]);
-  return list.length ? h('div', { className: 'photos' }, list.map(x => thumb(x.src, x.by, x.page || x.src, `${name} (${x.by})`)))
-    : h('span', { className: 'mute' }, 'Flickr chưa có ảnh nơi này. Bấm Google Map để xem.');
-});
+// Already searched: show at once. Otherwise wait for a tap.
+const photoResults = (name, city) => {
+  const query = `${name} ${city}`;
+  return lazy(async () => {
+    const list = await photosFor(query);
+    return list.length ? h('div', { className: 'photos' }, list.map(x => thumb(x.src, x.by, x.page || x.src, `${name} (${x.by})`)))
+      : h('span', { className: 'mute' }, 'Flickr chưa có ảnh nơi này. Bấm Google Map để xem.');
+  }, saved(query));
+};
 
 const chipRow = (state, key, options) => h('div', { className: 'chips' }, options.map(([value, text]) =>
   h('button', { ariaPressed: String(state[key] === value), onclick: () => { state[key] = value; render(); } }, text)));
@@ -357,7 +356,6 @@ const VIEWS = { plan: planView, places: placesView, shop: shopView, ref: refView
 let tab = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'plan';
 
 function render() {
-  seen.disconnect();
   const note = [tripId && 'Lịch chung', status].filter(Boolean).join(' · ');
   $('#view').replaceChildren(...[note && h('p', { className: 'mute' }, note), ...VIEWS[tab]()].flat(Infinity).filter(Boolean));
   document.querySelectorAll('#tabs button').forEach(b => b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'));
