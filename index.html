@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Nhật Bản ơi</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Nhật Bản ơi">
+<meta name="theme-color" content="#faf9f5">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <div class="bar">
+    <select id="wcity" aria-label="Thành phố xem thời tiết"></select>
+    <span class="spacer"></span>
+    <button id="settings" class="icon" aria-label="Cài đặt và chia sẻ">⚙︎</button>
+    <button id="theme" class="icon" aria-label="Đổi sáng / tối">◐</button>
+  </div>
+  <div id="weather" aria-live="polite">Đang tải thời tiết…</div>
+</header>
+
+<main id="view"></main>
+
+<nav id="tabs">
+  <button data-tab="plan"><b>🗓</b>Lịch trình</button>
+  <button data-tab="places"><b>📍</b>Địa điểm</button>
+  <button data-tab="shop"><b>🛍</b>Mua sắm</button>
+  <button data-tab="ref"><b>🎬</b>Tham khảo</button>
+</nav>
+
+<dialog id="dlg"><form method="dialog" id="form"></form></dialog>
+
+<script src="data.js"></script>
+<script src="logic.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
