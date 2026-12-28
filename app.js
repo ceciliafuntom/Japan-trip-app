@@ -128,32 +128,48 @@ const linkFields = (label, placeholder) => [
 ];
 
 // ---------- tab 1: itinerary ----------
-const COLOR_NAMES = [['yellow', '🟡 Vàng: nhớ làm'], ['red', '🔴 Đỏ: gấp'], ['green', '🟢 Xanh lá'], ['blue', '🔵 Xanh dương'], ['', 'Không tô']];
+const STATUS_NAMES = { todo: '⚠️ Chưa xong', done: '✅ Xong', backup: '🔄 Dự phòng' };
 const itemFields = (key, it = {}) => key === 'pending'
-  ? [{ name: 'name', label: 'Việc còn chưa làm / còn thiếu', required: true, value: it.name },
-    { name: 'color', label: 'Màu highlight', options: COLOR_NAMES, value: it.id ? it.color : 'yellow' }]
+  ? [{ name: 'name', label: 'Việc còn chưa làm / còn thiếu', required: true, value: it.name }]
   : linkFields('Tên', 'Link Google Map').map(f => ({ ...f, value: it[f.name] }));
-const itemValues = (key, v) => key === 'pending' ? { name: v.name, color: v.color } : { name: v.name, url: cleanUrl(v.url) };
+const itemValues = (key, v) => key === 'pending' ? { name: v.name } : { name: v.name, url: cleanUrl(v.url) };
 
 const grip = label => h('button', { className: 'grip', ariaLabel: label, onpointerdown: startDrag }, '⠿');
 
+// A dropdown inside an item or date cell. Blur first so the table redraws straight away.
+const picker = (label, options, value, onPick, cls) => {
+  const el = h('select', { className: cls || '', ariaLabel: label }, options.map(([v, text]) => h('option', { value: v }, text)));
+  el.value = value;
+  el.onchange = () => { el.blur(); onPick(el.value); };
+  return el;
+};
+
 function itemView(row, key, it) {
   const path = `rows/${row.id}/${key}/${it.id}`;
-  let pic = null;
-  if (key !== 'pending') {
-    pic = h('select', { className: 'pic', ariaLabel: 'PIC của ' + it.name }, ['', ...PICS].map(p => h('option', { value: p }, p || 'PIC')));
-    pic.value = it.pic;
-    pic.onchange = () => save({ [path + '/pic']: pic.value });
-  }
-  const el = h('div', { className: 'item ' + it.color },
-    key === 'pending' ? h('span', { className: 'name' }, it.name) : h('span', { className: 'name' }, link(it.name, it.url || mapsSearch(`${it.name} ${row.city || 'Japan'}`))),
-    pic,
+  const el = h('div', { className: 'item ' + it.status },
+    h('button', { className: 'x del', ariaLabel: 'Xoá ' + it.name, onclick: () => confirm(`Xoá "${it.name}"?`) && save({ [path]: null }) }, '✕'),
+    h('span', { className: 'name' }, key === 'pending' ? it.name : link(it.name, it.url || mapsSearch(`${it.name} ${row.city || 'Japan'}`))),
+    picker('Trạng thái của ' + it.name, Object.entries(STATUS_NAMES), it.status, v => save({ [path + '/status']: v }), 'status'),
+    it.status !== 'done' && picker('PIC của ' + it.name, ['', ...PICS].map(p => [p, p || 'PIC']), it.pic, v => save({ [path + '/pic']: v }), 'pic'),
     h('div', { className: 'tools' }, grip('Kéo ' + it.name),
       h('button', { className: 'x', ariaLabel: 'Sửa ' + it.name, onclick: () => ask('Sửa', itemFields(key, it), v => v.name &&
-        save(Object.fromEntries(Object.entries(itemValues(key, v)).map(([k, value]) => [`${path}/${k}`, value])))) }, '✎'),
-      h('button', { className: 'x', ariaLabel: 'Xoá ' + it.name, onclick: () => confirm(`Xoá "${it.name}"?`) && save({ [path]: null }) }, '✕')));
+        save(Object.fromEntries(Object.entries(itemValues(key, v)).map(([k, value]) => [`${path}/${k}`, value])))) }, '✎')));
   el.dataset.id = it.id;
   return el;
+}
+
+// Shows weekday, day/month; an invisible date input on top opens the native picker.
+function dateBox(row) {
+  const text = h('div', {});
+  const show = value => {
+    const d = value && new Date(value + 'T00:00');
+    text.replaceChildren(...(d ? [h('b', { className: 'weekday' }, d.getDay() ? `Thứ ${d.getDay() + 1}` : 'Chủ nhật'), h('span', {}, `${d.getDate()}/${d.getMonth() + 1}`)] : [h('span', {}, 'Chọn ngày')]));
+  };
+  const input = h('input', { type: 'date', value: row.date, ariaLabel: 'Ngày' });
+  input.onclick = () => { try { input.showPicker(); } catch { /* the browser opens it itself */ } };
+  input.onchange = () => { show(input.value); save({ [`rows/${row.id}/date`]: input.value }); };
+  show(row.date);
+  return h('div', { className: 'date' }, text, input);
 }
 
 function cell(row, key, label) {
@@ -220,15 +236,12 @@ function planView() {
     h('button', { onclick: () => save({ [`rows/${uid()}`]: { pos: Date.now(), date: '', city: data.rows.at(-1)?.city || 'Tokyo' } }) }, '+ Ngày'),
     h('button', { className: 'primary', onclick: () => save(Object.fromEntries(sortByDate(data.rows).map((r, i) => [`rows/${r.id}/pos`, i]))) }, '↕ Sắp xếp'));
   const rows = data.rows.map(row => {
-    const date = h('input', { type: 'date', value: row.date, ariaLabel: 'Ngày' });
-    date.onchange = () => save({ [`rows/${row.id}/date`]: date.value });
-    const city = h('select', { ariaLabel: 'Thành phố' }, ['', ...allCities].map(c => h('option', { value: c }, c || '—')));
-    city.value = row.city;
-    city.onchange = () => save({ [`rows/${row.id}/city`]: city.value });
     const tr = h('tr', {},
-      h('td', { className: 'when' }, date, city,
-        h('div', { className: 'tools' }, grip('Kéo cả ngày'),
-          h('button', { className: 'x', ariaLabel: 'Xoá ngày', onclick: () => confirm('Xoá cả ngày này?') && save({ [`rows/${row.id}`]: null }) }, '✕'))),
+      h('td', { className: 'when' },
+        h('button', { className: 'x del', ariaLabel: 'Xoá ngày', onclick: () => confirm('Xoá cả ngày này?') && save({ [`rows/${row.id}`]: null }) }, '✕'),
+        dateBox(row),
+        picker('Thành phố', ['', ...allCities].map(c => [c, c || '—']), row.city, v => save({ [`rows/${row.id}/city`]: v }), 'city'),
+        grip('Kéo cả ngày')),
       cell(row, 'places', 'địa điểm'), cell(row, 'foods', 'quán ăn'), cell(row, 'pending', 'việc còn thiếu'));
     tr.dataset.id = row.id;
     return tr;
