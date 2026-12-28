@@ -151,7 +151,7 @@ function itemView(row, key, it) {
   const el = h('div', { className: 'item ' + it.status },
     h('button', { className: 'x del', ariaLabel: 'Xoá ' + it.name, onclick: () => confirm(`Xoá "${it.name}"?`) && save({ [path]: null }) }, '✕'),
     h('span', { className: 'name' }, key === 'pending' ? it.name : link(it.name, it.url || mapsSearch(`${it.name} ${row.city || 'Japan'}`))),
-    it.status !== 'done' && picker('PIC của ' + it.name, ['', ...PICS].map(p => [p, p || 'PIC']), it.pic, v => save({ [path + '/pic']: v }), 'pic'),
+    it.status === 'todo' && picker('PIC của ' + it.name, ['', ...PICS].map(p => [p, p || 'PIC']), it.pic, v => save({ [path + '/pic']: v }), 'pic'),
     h('div', { className: 'tools' }, grip('Kéo ' + it.name),
       h('button', { className: 'status', ariaLabel: `${it.name}: ${STATUS[it.status][1]}. Bấm để đổi trạng thái`,
         onclick: () => save({ [path + '/status']: STATUSES[(STATUSES.indexOf(it.status) + 1) % STATUSES.length] }) }, dot(it.status)),
