@@ -47,6 +47,7 @@ const toData = (tree, cities) => {
       .sort(([a, x], [b, y]) => x.pos - y.pos || a.localeCompare(b))
       .map(([id, r]) => ({ id, date: /^\d{4}-\d\d-\d\d$/.test(r.date) ? r.date : '', city: cities.includes(r.city) ? r.city : '', places: items(r.places), foods: items(r.foods), pending: items(r.pending) })),
     saved: items(tree?.saved),
+    checklist: items(tree?.checklist),
   };
 };
 

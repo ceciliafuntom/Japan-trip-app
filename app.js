@@ -47,7 +47,7 @@ let status = '', stale = false;
 const setStatus = s => { if (s !== status) { status = s; redraw(); } };
 // Re-rendering would close an open date picker or dropdown, so wait until it loses focus.
 function redraw() {
-  stale = dragging || !!document.activeElement?.matches('#view input, #view select');
+  stale = dragging || !!document.activeElement?.matches('#view input:not([type=checkbox]), #view select');
   if (!stale) render();
 }
 document.addEventListener('focusout', () => setTimeout(() => stale && redraw()));
@@ -102,7 +102,7 @@ function listen() {
 function createSharedTrip() {
   const id = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => (b % 36).toString(36)).join('');
   const patch = {};
-  for (const key of ['rows', 'saved']) for (const [k, v] of Object.entries(server[key] || {})) patch[`${key}/${k}`] = v;
+  for (const key of ['rows', 'saved', 'checklist']) for (const [k, v] of Object.entries(server[key] || {})) patch[`${key}/${k}`] = v;
   if (server.ov) patch.ov = server.ov;
   store.set('pending:' + id, Object.keys(patch).length ? [patch] : []);
   store.set('tripId', id);
@@ -253,6 +253,73 @@ function planView() {
   return [head,
     h('table', {}, h('thead', {}, h('tr', {}, ['Ngày', 'Địa điểm', 'Ăn uống', 'Pending'].map(t => h('th', {}, t)))), h('tbody', {}, rows)),
     !rows.length && h('p', { className: 'empty' }, 'Bấm “+ Ngày” để bắt đầu.')];
+}
+
+// ---------- tab 2: checklist ----------
+const checkState = { node: 'todo' };
+const picked = new Set(); // ticked tasks, kept across redraws
+const draft = { todo: '', done: '' };
+const dayLabel = r => `${fmtDate(r.date)}${r.city ? ' · ' + r.city : ''}`;
+
+// Copies the ticked tasks into one day's Pending column. Same id, so a task is never added twice to a day.
+function pickDay() {
+  const tasks = data.checklist.filter(t => t.status !== 'done' && picked.has(t.id));
+  if (!tasks.length) return;
+  const addTo = row => {
+    const patch = {};
+    tasks.filter(t => !row.pending.some(p => p.id === t.id))
+      .forEach((t, i) => { patch[`rows/${row.id}/pending/${t.id}`] = { name: t.name, pos: Date.now() + i }; });
+    picked.clear(); $('#dlg').close();
+    save(patch); render();
+    alert(`Đã đưa vào Pending ngày ${dayLabel(row)}.`);
+  };
+  ask(`Đưa ${tasks.length} việc vào ngày nào?`, [], null, [
+    !data.rows.length && h('p', { className: 'mute' }, 'Chưa có ngày nào. Thêm ngày ở mục Lịch trình trước.'),
+    h('div', { className: 'days' }, data.rows.map(r => h('button', { type: 'button', onclick: () => addTo(r) }, h('b', {}, dayLabel(r)),
+      [['📍', r.places], ['🍜', r.foods], ['📌', r.pending]].filter(([, list]) => list.length).map(([icon, list]) => h('small', {}, `${icon} ${list.map(i => i.name).join(', ')}`)))))].filter(Boolean));
+}
+
+function checkView() {
+  const node = checkState.node, other = node === 'todo' ? 'done' : 'todo';
+  const tasks = data.checklist.filter(t => (t.status === 'done') === (node === 'done'));
+  const count = done => data.checklist.filter(t => (t.status === 'done') === done).length;
+  for (const id of picked) if (!data.checklist.some(t => t.id === id && t.status !== 'done')) picked.delete(id);
+
+  const send = h('button', { className: 'primary send', onclick: pickDay });
+  const label = () => { send.textContent = `📌 Đưa vào lịch trình (${picked.size})`; send.disabled = !picked.size; };
+  label();
+
+  const input = h('input', { id: 'newtask', value: draft[node], placeholder: 'Nhập task…', autocomplete: 'off', ariaLabel: 'Task mới', enterKeyHint: 'done' });
+  input.oninput = () => { draft[node] = input.value; };
+  const add = e => {
+    e.preventDefault();
+    const name = input.value.trim();
+    if (!name) return;
+    draft[node] = ''; input.value = ''; input.blur(); // blur so the list redraws now
+    save({ [`checklist/${uid()}`]: { name, status: node, pos: Date.now() } });
+    $('#newtask')?.focus();
+  };
+
+  const list = tasks.map(t => {
+    const path = `checklist/${t.id}`;
+    const box = node === 'todo' && h('input', { type: 'checkbox', checked: picked.has(t.id), ariaLabel: 'Chọn ' + t.name });
+    if (box) box.onchange = () => { box.checked ? picked.add(t.id) : picked.delete(t.id); label(); };
+    const days = data.rows.filter(r => r.pending.some(p => p.id === t.id)).map(dayLabel);
+    return h('div', { className: 'task ' + node },
+      box,
+      h('div', { className: 'name' }, t.name, days.length > 0 && h('small', {}, '📌 ' + days.join(', '))),
+      h('button', { onclick: () => save({ [path + '/status']: other }) }, node === 'todo' ? '✓ Xong' : '↩︎ Chưa'),
+      h('button', { className: 'x', ariaLabel: 'Sửa ' + t.name, onclick: () => ask('Sửa task', [{ name: 'name', label: 'Task', required: true, value: t.name }], v => v.name && save({ [path + '/name']: v.name })) }, '✎'),
+      h('button', { className: 'x del', ariaLabel: 'Xoá ' + t.name, onclick: () => confirm(`Xoá "${t.name}"?`) && save({ [path]: null }) }, '✕'));
+  });
+
+  return [
+    h('div', { className: 'head check' }, h('h2', {}, 'Checklist'), node === 'todo' && send,
+      chipRow(checkState, 'node', [['todo', `Chưa xong (${count(false)})`], ['done', `Xong (${count(true)})`]])),
+    h('form', { className: 'newtask', onsubmit: add }, input, h('button', { type: 'submit' }, '+ Thêm')),
+    list,
+    !tasks.length && h('p', { className: 'empty' }, node === 'todo' ? 'Không còn việc nào chưa xong.' : 'Chưa có việc nào xong.'),
+  ];
 }
 
 // ---------- photos: 3 real Flickr photos per place, found through Openverse (free, no key) ----------
@@ -478,7 +545,7 @@ function refView() {
 }
 
 // ---------- shell ----------
-const VIEWS = { plan: planView, places: placesView, shop: shopView, ref: refView };
+const VIEWS = { plan: planView, check: checkView, places: placesView, shop: shopView, ref: refView };
 let tab = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'plan';
 
 function render() {

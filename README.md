@@ -1,6 +1,6 @@
 # Nhật Bản ơi
 
-App lịch trình du lịch Nhật: lịch trình, địa điểm, mua sắm, tham khảo, thời tiết 7 ngày. Web tĩnh, không cần build.
+App lịch trình du lịch Nhật: lịch trình, checklist, địa điểm, mua sắm, tham khảo, thời tiết 7 ngày. Web tĩnh, không cần build.
 
 ## Đưa lên mạng (một lần)
 Repo → Settings → Pages → Source: "Deploy from a branch" → `main` / `(root)`. Link: `https://<user>.github.io/<repo>/`
