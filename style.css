@@ -31,7 +31,7 @@ main { padding: 0 10px; max-width: 760px; margin: auto; }
 .head h2 { font-size: 21px; font-weight: 600; flex: 1; }
 
 table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 14px; }
-th { position: sticky; top: calc(var(--top, 140px) + 56px); z-index: 2; background: var(--bg); text-align: left; padding: 6px 4px; border-bottom: 2px solid var(--ink); }
+th { position: sticky; top: calc(var(--top, 140px) + 92px); z-index: 2; background: var(--bg); text-align: left; padding: 6px 4px; border-bottom: 2px solid var(--ink); }
 td { vertical-align: top; padding: 8px 4px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 th:first-child { width: 22%; }
 td select { width: 100%; min-width: 0; padding: 0 2px; font-size: 12px; min-height: 30px; }
@@ -62,6 +62,16 @@ td select { width: 100%; min-width: 0; padding: 0 2px; font-size: 12px; min-heig
 .tools button { min-height: 28px; min-width: 24px; }
 .grip { border: 0; background: none; padding: 0 2px; color: var(--mute); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
 .dragging { opacity: .5; }
+/* fixed height: the table header sticks right below it */
+.head.plan { flex-wrap: wrap; height: 92px; align-content: center; row-gap: 6px; padding: 4px 0; }
+.legend { flex-basis: 100%; display: flex; gap: 6px; font-size: 13px; }
+.legend span { flex: 1; display: flex; align-items: center; justify-content: center; gap: 4px; border: 1px solid; border-radius: 8px; color: #1f1e1d; white-space: nowrap; }
+.legend .todo { background: #ffe58a; border-color: #d9a900; }
+.legend .done { background: #d5f0c8; border-color: #3f8f3a; }
+.legend .backup { background: #e2d6f8; border-color: #7c5cc4; }
+.dot { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; font: 700 11px/1 sans-serif; font-style: normal; color: #fff; }
+.dot.todo { background: #9a6b00; } .dot.done { background: #2b7a27; } .dot.backup { background: #6a47b8; }
+.status { border: 0; background: none; padding: 0; }
 .x { border: 0; background: none; padding: 0 2px; min-height: 0; color: var(--mute); }
 .add { padding: 2px 8px; min-height: 30px; font-size: 13px; color: var(--mute); border-style: dashed; }
 

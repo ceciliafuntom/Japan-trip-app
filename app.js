@@ -128,7 +128,9 @@ const linkFields = (label, placeholder) => [
 ];
 
 // ---------- tab 1: itinerary ----------
-const STATUS_NAMES = { todo: '⚠️ Chưa xong', done: '✅ Xong', backup: '🔄 Dự phòng' };
+// The mark inside the dot keeps the states apart without relying on colour alone.
+const STATUS = { todo: ['!', 'Chưa xong'], done: ['✓', 'Xong'], backup: ['?', 'Dự phòng'] };
+const dot = status => h('i', { className: 'dot ' + status }, STATUS[status][0]);
 const itemFields = (key, it = {}) => key === 'pending'
   ? [{ name: 'name', label: 'Việc còn chưa làm / còn thiếu', required: true, value: it.name }]
   : linkFields('Tên', 'Link Google Map').map(f => ({ ...f, value: it[f.name] }));
@@ -149,9 +151,10 @@ function itemView(row, key, it) {
   const el = h('div', { className: 'item ' + it.status },
     h('button', { className: 'x del', ariaLabel: 'Xoá ' + it.name, onclick: () => confirm(`Xoá "${it.name}"?`) && save({ [path]: null }) }, '✕'),
     h('span', { className: 'name' }, key === 'pending' ? it.name : link(it.name, it.url || mapsSearch(`${it.name} ${row.city || 'Japan'}`))),
-    picker('Trạng thái của ' + it.name, Object.entries(STATUS_NAMES), it.status, v => save({ [path + '/status']: v }), 'status'),
     it.status !== 'done' && picker('PIC của ' + it.name, ['', ...PICS].map(p => [p, p || 'PIC']), it.pic, v => save({ [path + '/pic']: v }), 'pic'),
     h('div', { className: 'tools' }, grip('Kéo ' + it.name),
+      h('button', { className: 'status', ariaLabel: `${it.name}: ${STATUS[it.status][1]}. Bấm để đổi trạng thái`,
+        onclick: () => save({ [path + '/status']: STATUSES[(STATUSES.indexOf(it.status) + 1) % STATUSES.length] }) }, dot(it.status)),
       h('button', { className: 'x', ariaLabel: 'Sửa ' + it.name, onclick: () => ask('Sửa', itemFields(key, it), v => v.name &&
         save(Object.fromEntries(Object.entries(itemValues(key, v)).map(([k, value]) => [`${path}/${k}`, value])))) }, '✎')));
   el.dataset.id = it.id;
@@ -232,9 +235,10 @@ function drop(el, from) {
 }
 
 function planView() {
-  const head = h('div', { className: 'head' }, h('h2', {}, 'Lịch trình'),
+  const head = h('div', { className: 'head plan' }, h('h2', {}, 'Lịch trình'),
     h('button', { onclick: () => save({ [`rows/${uid()}`]: { pos: Date.now(), date: '', city: data.rows.at(-1)?.city || 'Tokyo' } }) }, '+ Ngày'),
-    h('button', { className: 'primary', onclick: () => save(Object.fromEntries(sortByDate(data.rows).map((r, i) => [`rows/${r.id}/pos`, i]))) }, '↕ Sắp xếp'));
+    h('button', { className: 'primary', onclick: () => save(Object.fromEntries(sortByDate(data.rows).map((r, i) => [`rows/${r.id}/pos`, i]))) }, '↕ Sắp xếp'),
+    h('div', { className: 'legend' }, STATUSES.map(k => h('span', { className: k }, dot(k), STATUS[k][1]))));
   const rows = data.rows.map(row => {
     const tr = h('tr', {},
       h('td', { className: 'when' },
