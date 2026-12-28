@@ -14,7 +14,10 @@ L.applyPatch(tree, { 'rows/gone/city': 'Tokyo', '__proto__/hacked': 1, 'rows/__p
 assert.strictEqual({}.hacked, undefined);
 const d = L.toData(tree, ['Tokyo']);
 assert.deepStrictEqual(d.rows.map(r => [r.id, r.city]), [['b', ''], ['a', 'Tokyo']]);
-assert.deepStrictEqual(d.rows[1].places, [{ id: 'p1', name: 'X', url: '' }]);
+assert.deepStrictEqual(d.rows[1].places, [{ id: 'p1', name: 'X', url: '', pic: '', color: '' }]);
 L.applyPatch(tree, { 'rows/a': null });
 assert.strictEqual(L.toData(tree, ['Tokyo']).rows.length, 1);
 console.log('sync ok');
+const o = L.toData({ rows: { r: { pos: 1, places: { 'aaaa0001': { name: 'old' }, 'zzzz0002': { name: 'dragged first', pos: 0, pic: 'Nhim' }, 'aaaa0003': { name: 'bad', pos: 99999999999999, pic: 'x', color: 'x' } } } } }, []);
+assert.deepStrictEqual(o.rows[0].places.map(i => [i.name, i.pic, i.color]), [['dragged first', 'Nhim', ''], ['old', '', ''], ['bad', '', '']]);
+console.log('order ok');

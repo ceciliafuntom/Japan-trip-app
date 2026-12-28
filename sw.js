@@ -1,5 +1,5 @@
 // Network first so updates show up; cache is only the offline fallback.
-const CACHE = 'trip-v9';
+const CACHE = 'trip-v10';
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(['./', 'style.css', 'data.js', 'logic.js', 'app.js', 'config.js', 'manifest.webmanifest', 'icon.png']))));
 self.addEventListener('fetch', e => {
   const { request } = e;

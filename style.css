@@ -33,11 +33,21 @@ main { padding: 0 10px; max-width: 760px; margin: auto; }
 table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 14px; }
 th { position: sticky; top: calc(var(--top, 140px) + 56px); z-index: 2; background: var(--bg); text-align: left; padding: 6px 4px; border-bottom: 2px solid var(--ink); }
 td { vertical-align: top; padding: 8px 4px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-th:first-child { width: 27%; } th:nth-child(2) { width: 21%; }
-td input[type=date], td select { width: 100%; padding: 4px 2px; font-size: 13px; min-width: 0; }
+th:first-child { width: 28%; }
+td input[type=date], td select { width: 100%; padding: 4px 2px; font-size: 12px; min-width: 0; }
 td input[type=date] { -webkit-appearance: none; appearance: none; background: var(--card); border: 1px solid var(--line); border-radius: 8px; min-height: 36px; }
-.item { display: flex; align-items: flex-start; gap: 2px; margin-bottom: 4px; }
-.item a { flex: 1; min-width: 0; }
+.when select { margin-top: 4px; }
+.list { min-height: 8px; }
+.item { margin-bottom: 6px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; }
+.item .name { display: block; }
+.item .pic { min-height: 28px; margin-top: 3px; padding: 0 2px; }
+.item.yellow { background: #ffe58a; } .item.red { background: #ffc2ba; } .item.green { background: #c6ebb5; } .item.blue { background: #bfdefa; }
+.item.yellow, .item.red, .item.green, .item.blue { color: #1f1e1d; font-weight: 600; }
+.item.yellow .x, .item.red .x, .item.green .x, .item.blue .x, .item.yellow .grip, .item.red .grip, .item.green .grip, .item.blue .grip { color: #3d3c38; }
+.tools { display: flex; justify-content: space-between; margin-top: 2px; }
+.tools button { min-height: 28px; min-width: 24px; }
+.grip { border: 0; background: none; padding: 0 2px; color: var(--mute); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.dragging { opacity: .5; }
 .x { border: 0; background: none; padding: 0 2px; min-height: 0; color: var(--mute); }
 .add { padding: 2px 8px; min-height: 30px; font-size: 13px; color: var(--mute); border-style: dashed; }
 
@@ -59,7 +69,7 @@ td input[type=date] { -webkit-appearance: none; appearance: none; background: va
 dialog { margin: auto; width: min(420px, calc(100vw - 24px)); background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
 dialog::backdrop { background: rgb(0 0 0 / .45); }
 dialog label { display: block; margin: 10px 0 4px; font-size: 14px; color: var(--mute); }
-dialog input { width: 100%; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; font-size: 16px; }
+dialog input, dialog select { width: 100%; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; font-size: 16px; }
 dialog .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 
 .photos { display: flex; gap: 6px; overflow-x: auto; margin-top: 8px; scroll-snap-type: x mandatory; }

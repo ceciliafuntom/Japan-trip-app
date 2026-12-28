@@ -32,16 +32,22 @@ const applyPatch = (tree, patch) => {
   return tree;
 };
 
+const PICS = ['Nhim', 'Soc', 'Cả 2'];
+const COLORS = ['yellow', 'red', 'green', 'blue'];
+
 // Tree → the arrays the views use. Everything from storage or the network goes through here.
 const toData = (tree, cities) => {
-  const items = o => Object.entries(o || {}).sort(([a], [b]) => a.localeCompare(b))
-    .map(([id, i]) => ({ id, name: String(i?.name || ''), url: cleanUrl(i?.url) })).filter(i => i.name);
+  // Items never dragged have no pos: fall back to the creation time encoded in the id, which new pos values share.
+  const order = ([id, i]) => typeof i?.pos === 'number' ? i.pos : parseInt(id.slice(0, -4), 36) || 0;
+  const items = o => Object.entries(o || {}).sort((a, b) => order(a) - order(b) || a[0].localeCompare(b[0]))
+    .map(([id, i]) => ({ id, name: String(i?.name || ''), url: cleanUrl(i?.url), pic: PICS.includes(i?.pic) ? i.pic : '', color: COLORS.includes(i?.color) ? i.color : '' }))
+    .filter(i => i.name);
   return {
     rows: Object.entries(tree?.rows || {}).filter(([, r]) => typeof r?.pos === 'number') // no pos = leftover of a deleted day
       .sort(([a, x], [b, y]) => x.pos - y.pos || a.localeCompare(b))
-      .map(([id, r]) => ({ id, date: /^\d{4}-\d\d-\d\d$/.test(r.date) ? r.date : '', city: cities.includes(r.city) ? r.city : '', places: items(r.places), foods: items(r.foods) })),
+      .map(([id, r]) => ({ id, date: /^\d{4}-\d\d-\d\d$/.test(r.date) ? r.date : '', city: cities.includes(r.city) ? r.city : '', places: items(r.places), foods: items(r.foods), pending: items(r.pending) })),
     saved: items(tree?.saved),
   };
 };
 
-if (typeof module !== 'undefined') module.exports = { sortByDate, cleanUrl, mapsSearch, coordsFromUrl, km, plain, applyPatch, toData };
+if (typeof module !== 'undefined') module.exports = { sortByDate, cleanUrl, mapsSearch, coordsFromUrl, km, plain, applyPatch, toData, PICS, COLORS };

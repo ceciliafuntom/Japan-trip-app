@@ -47,7 +47,7 @@ let status = '', stale = false;
 const setStatus = s => { if (s !== status) { status = s; redraw(); } };
 // Re-rendering would close an open date picker or dropdown, so wait until it loses focus.
 function redraw() {
-  stale = !!document.activeElement?.matches('#view input, #view select');
+  stale = dragging || !!document.activeElement?.matches('#view input, #view select');
   if (!stale) render();
 }
 document.addEventListener('focusout', () => setTimeout(() => stale && redraw()));
@@ -112,7 +112,9 @@ function createSharedTrip() {
 // ---------- dialog ----------
 function ask(title, fields, onOk, extra = []) {
   const form = $('#form');
-  const inputs = fields.map(f => h('input', { id: 'f_' + f.name, name: f.name, placeholder: f.placeholder || '', required: !!f.required, value: f.value || '', type: f.type || 'text', autocomplete: 'off' }));
+  const inputs = fields.map(f => f.options
+    ? Object.assign(h('select', { id: 'f_' + f.name, name: f.name }, f.options.map(([value, text]) => h('option', { value }, text))), { value: f.value || '' })
+    : h('input', { id: 'f_' + f.name, name: f.name, placeholder: f.placeholder || '', required: !!f.required, value: f.value || '', type: f.type || 'text', autocomplete: 'off' }));
   form.replaceChildren(h('h3', {}, title), ...fields.flatMap((f, i) => [h('label', { htmlFor: 'f_' + f.name }, f.label), inputs[i]]), ...extra,
     h('div', { className: 'actions' },
       h('button', { type: 'button', onclick: () => $('#dlg').close() }, 'Đóng'),
@@ -126,15 +128,91 @@ const linkFields = (label, placeholder) => [
 ];
 
 // ---------- tab 1: itinerary ----------
+const COLOR_NAMES = [['yellow', '🟡 Vàng: nhớ làm'], ['red', '🔴 Đỏ: gấp'], ['green', '🟢 Xanh lá'], ['blue', '🔵 Xanh dương'], ['', 'Không tô']];
+const itemFields = (key, it = {}) => key === 'pending'
+  ? [{ name: 'name', label: 'Việc còn chưa làm / còn thiếu', required: true, value: it.name },
+    { name: 'color', label: 'Màu highlight', options: COLOR_NAMES, value: it.id ? it.color : 'yellow' }]
+  : linkFields('Tên', 'Link Google Map').map(f => ({ ...f, value: it[f.name] }));
+const itemValues = (key, v) => key === 'pending' ? { name: v.name, color: v.color } : { name: v.name, url: cleanUrl(v.url) };
+
+const grip = label => h('button', { className: 'grip', ariaLabel: label, onpointerdown: startDrag }, '⠿');
+
+function itemView(row, key, it) {
+  const path = `rows/${row.id}/${key}/${it.id}`;
+  let pic = null;
+  if (key !== 'pending') {
+    pic = h('select', { className: 'pic', ariaLabel: 'PIC của ' + it.name }, ['', ...PICS].map(p => h('option', { value: p }, p || 'PIC')));
+    pic.value = it.pic;
+    pic.onchange = () => save({ [path + '/pic']: pic.value });
+  }
+  const el = h('div', { className: 'item ' + it.color },
+    key === 'pending' ? h('span', { className: 'name' }, it.name) : h('span', { className: 'name' }, link(it.name, it.url || mapsSearch(`${it.name} ${row.city || 'Japan'}`))),
+    pic,
+    h('div', { className: 'tools' }, grip('Kéo ' + it.name),
+      h('button', { className: 'x', ariaLabel: 'Sửa ' + it.name, onclick: () => ask('Sửa', itemFields(key, it), v => v.name &&
+        save(Object.fromEntries(Object.entries(itemValues(key, v)).map(([k, value]) => [`${path}/${k}`, value])))) }, '✎'),
+      h('button', { className: 'x', ariaLabel: 'Xoá ' + it.name, onclick: () => confirm(`Xoá "${it.name}"?`) && save({ [path]: null }) }, '✕')));
+  el.dataset.id = it.id;
+  return el;
+}
+
 function cell(row, key, label) {
-  return h('td', {},
-    row[key].map(it => h('div', { className: 'item' },
-      link(it.name, it.url || mapsSearch(`${it.name} ${row.city || 'Japan'}`)),
-      h('button', { className: 'x', ariaLabel: 'Xoá ' + it.name, onclick: () => confirm(`Xoá "${it.name}"?`) && save({ [`rows/${row.id}/${key}/${it.id}`]: null }) }, '✕'))),
-    h('button', { className: 'add', ariaLabel: 'Thêm ' + label, onclick: () => ask('Thêm ' + label, linkFields('Tên', 'Link Google Map'), v => {
-      if (!v.name) return;
-      save({ [`rows/${row.id}/${key}/${uid()}`]: { name: v.name, url: cleanUrl(v.url) } });
-    }) }, '+'));
+  const list = h('div', { className: 'list' }, row[key].map(it => itemView(row, key, it)));
+  Object.assign(list.dataset, { row: row.id, key });
+  return h('td', {}, list,
+    h('button', { className: 'add', ariaLabel: 'Thêm ' + label, onclick: () => ask('Thêm ' + label, itemFields(key), v =>
+      v.name && save({ [`rows/${row.id}/${key}/${uid()}`]: { ...itemValues(key, v), pos: Date.now() } })) }, '+'));
+}
+
+// ---------- drag and drop (pointer events: native HTML drag doesn't work with touch on iPhone) ----------
+let dragging = false;
+function startDrag(e) {
+  e.preventDefault();
+  const el = e.currentTarget.closest('.item, tr'), isRow = el.tagName === 'TR', from = el.parentElement;
+  dragging = true;
+  el.classList.add('dragging');
+  const move = ev => {
+    if (ev.clientY < 230) scrollBy(0, -12); else if (ev.clientY > innerHeight - 110) scrollBy(0, 12);
+    const hit = document.elementFromPoint(ev.clientX, ev.clientY);
+    let zone = from, over;
+    if (isRow) over = hit?.closest('tbody tr');
+    else {
+      zone = hit?.closest('td')?.querySelector('.list');
+      // places and foods can swap items; pending only moves among pending lists
+      if (!zone || (zone.dataset.key === 'pending') !== (from.dataset.key === 'pending')) return;
+      over = hit.closest('.item');
+    }
+    if (over === el) return;
+    if (!over) { if (!isRow && el.parentElement !== zone) zone.append(el); return; }
+    const box = over.getBoundingClientRect();
+    over.parentElement.insertBefore(el, ev.clientY < box.top + box.height / 2 ? over : over.nextSibling);
+  };
+  const end = ev => {
+    removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+    dragging = false;
+    if (ev.type === 'pointerup') drop(el, from);
+    render(); // redraw from data, which also undoes a cancelled drag
+  };
+  addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+}
+
+function drop(el, from) {
+  const to = el.parentElement, ids = [...to.children].map(c => c.dataset.id), patch = {};
+  if (el.tagName === 'TR') {
+    ids.forEach((id, i) => { patch[`rows/${id}/pos`] = i; });
+  } else {
+    const base = list => `rows/${list.dataset.row}/${list.dataset.key}`;
+    ids.forEach((id, i) => { patch[`${base(to)}/${id}/pos`] = i; });
+    if (to !== from) { // moved to another cell: delete there, write here
+      const source = data.rows.find(r => r.id === from.dataset.row)?.[from.dataset.key].find(x => x.id === el.dataset.id);
+      if (!source) return; // someone deleted it while we were dragging
+      const { id, ...value } = source, pos = ids.indexOf(id);
+      delete patch[`${base(to)}/${id}/pos`];
+      patch[`${base(to)}/${id}`] = { ...value, pos };
+      patch[`${base(from)}/${id}`] = null;
+    }
+  }
+  save(patch);
 }
 
 function planView() {
@@ -147,12 +225,16 @@ function planView() {
     const city = h('select', { ariaLabel: 'Thành phố' }, ['', ...allCities].map(c => h('option', { value: c }, c || '—')));
     city.value = row.city;
     city.onchange = () => save({ [`rows/${row.id}/city`]: city.value });
-    return h('tr', {},
-      h('td', {}, date, h('button', { className: 'x', onclick: () => confirm('Xoá cả ngày này?') && save({ [`rows/${row.id}`]: null }) }, '✕ xoá ngày')),
-      h('td', {}, city), cell(row, 'places', 'địa điểm'), cell(row, 'foods', 'quán ăn'));
+    const tr = h('tr', {},
+      h('td', { className: 'when' }, date, city,
+        h('div', { className: 'tools' }, grip('Kéo cả ngày'),
+          h('button', { className: 'x', ariaLabel: 'Xoá ngày', onclick: () => confirm('Xoá cả ngày này?') && save({ [`rows/${row.id}`]: null }) }, '✕'))),
+      cell(row, 'places', 'địa điểm'), cell(row, 'foods', 'quán ăn'), cell(row, 'pending', 'việc còn thiếu'));
+    tr.dataset.id = row.id;
+    return tr;
   });
   return [head,
-    h('table', {}, h('thead', {}, h('tr', {}, ['Ngày', 'Thành phố', 'Địa điểm', 'Ăn uống'].map(t => h('th', {}, t)))), h('tbody', {}, rows)),
+    h('table', {}, h('thead', {}, h('tr', {}, ['Ngày', 'Địa điểm', 'Ăn uống', 'Pending'].map(t => h('th', {}, t)))), h('tbody', {}, rows)),
     !rows.length && h('p', { className: 'empty' }, 'Bấm “+ Ngày” để bắt đầu.')];
 }
 
