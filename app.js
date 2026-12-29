@@ -148,15 +148,16 @@ const picker = (label, options, value, onPick, cls) => {
 
 function itemView(row, key, it) {
   const path = `rows/${row.id}/${key}/${it.id}`;
+  // Pending items may be checklist tasks, so changes go to every copy.
+  const update = fields => save(key === 'pending' ? syncPatch(data, it.id, fields) : Object.fromEntries(Object.entries(fields).map(([k, v]) => [`${path}/${k}`, v])));
   const el = h('div', { className: 'item ' + it.status },
     h('button', { className: 'x del', ariaLabel: 'Xoá ' + it.name, onclick: () => confirm(`Xoá "${it.name}"?`) && save({ [path]: null }) }, '✕'),
     h('span', { className: 'name' }, key === 'pending' ? it.name : link(it.name, it.url || mapsSearch(`${it.name} ${row.city || 'Japan'}`))),
-    it.status === 'todo' && picker('PIC của ' + it.name, ['', ...PICS].map(p => [p, p || 'PIC']), it.pic, v => save({ [path + '/pic']: v }), 'pic'),
+    it.status === 'todo' && picker('PIC của ' + it.name, ['', ...PICS].map(p => [p, p || 'PIC']), it.pic, pic => update({ pic }), 'pic'),
     h('div', { className: 'tools' }, grip('Kéo ' + it.name),
       h('button', { className: 'status', ariaLabel: `${it.name}: ${STATUS[it.status][1]}. Bấm để đổi trạng thái`,
-        onclick: () => save({ [path + '/status']: STATUSES[(STATUSES.indexOf(it.status) + 1) % STATUSES.length] }) }, dot(it.status)),
-      h('button', { className: 'x', ariaLabel: 'Sửa ' + it.name, onclick: () => ask('Sửa', itemFields(key, it), v => v.name &&
-        save(Object.fromEntries(Object.entries(itemValues(key, v)).map(([k, value]) => [`${path}/${k}`, value])))) }, '✎')));
+        onclick: () => update({ status: STATUSES[(STATUSES.indexOf(it.status) + 1) % STATUSES.length] }) }, dot(it.status)),
+      h('button', { className: 'x', ariaLabel: 'Sửa ' + it.name, onclick: () => ask('Sửa', itemFields(key, it), v => v.name && update(itemValues(key, v))) }, '✎')));
   el.dataset.id = it.id;
   return el;
 }
@@ -268,7 +269,7 @@ function pickDay() {
   const addTo = row => {
     const patch = {};
     tasks.filter(t => !row.pending.some(p => p.id === t.id))
-      .forEach((t, i) => { patch[`rows/${row.id}/pending/${t.id}`] = { name: t.name, pos: Date.now() + i }; });
+      .forEach((t, i) => { patch[`rows/${row.id}/pending/${t.id}`] = { name: t.name, pic: t.pic, status: t.status, pos: Date.now() + i }; });
     picked.clear(); $('#dlg').close();
     save(patch); render();
     alert(`Đã đưa vào Pending ngày ${dayLabel(row)}.`);
@@ -301,16 +302,17 @@ function checkView() {
   };
 
   const list = tasks.map(t => {
-    const path = `checklist/${t.id}`;
+    const update = fields => save(syncPatch(data, t.id, fields));
     const box = node === 'todo' && h('input', { type: 'checkbox', checked: picked.has(t.id), ariaLabel: 'Chọn ' + t.name });
     if (box) box.onchange = () => { box.checked ? picked.add(t.id) : picked.delete(t.id); label(); };
     const days = data.rows.filter(r => r.pending.some(p => p.id === t.id)).map(dayLabel);
     return h('div', { className: 'task ' + node },
       box,
-      h('div', { className: 'name' }, t.name, days.length > 0 && h('small', {}, '📌 ' + days.join(', '))),
-      h('button', { onclick: () => save({ [path + '/status']: other }) }, node === 'todo' ? '✓ Xong' : '↩︎ Chưa'),
-      h('button', { className: 'x', ariaLabel: 'Sửa ' + t.name, onclick: () => ask('Sửa task', [{ name: 'name', label: 'Task', required: true, value: t.name }], v => v.name && save({ [path + '/name']: v.name })) }, '✎'),
-      h('button', { className: 'x del', ariaLabel: 'Xoá ' + t.name, onclick: () => confirm(`Xoá "${t.name}"?`) && save({ [path]: null }) }, '✕'));
+      h('div', { className: 'name' }, t.name, t.status === 'backup' && h('small', {}, '🔄 Dự phòng'), days.length > 0 && h('small', {}, '📌 ' + days.join(', '))),
+      t.status === 'todo' && picker('PIC của ' + t.name, ['', ...PICS].map(p => [p, p || 'PIC']), t.pic, pic => update({ pic }), 'pic'),
+      h('button', { onclick: () => update({ status: other }) }, node === 'todo' ? '✓ Xong' : '↩︎ Chưa'),
+      h('button', { className: 'x', ariaLabel: 'Sửa ' + t.name, onclick: () => ask('Sửa task', [{ name: 'name', label: 'Task', required: true, value: t.name }], v => v.name && update({ name: v.name })) }, '✎'),
+      h('button', { className: 'x del', ariaLabel: 'Xoá ' + t.name, onclick: () => confirm(`Xoá "${t.name}"?${days.length ? ' Task cũng sẽ mất khỏi Pending ngày ' + days.join(', ') + '.' : ''}`) && update(null) }, '✕'));
   });
 
   return [

@@ -21,3 +21,8 @@ console.log('sync ok');
 const o = L.toData({ rows: { r: { pos: 1, places: { 'aaaa0001': { name: 'old' }, 'zzzz0002': { name: 'dragged first', pos: 0, pic: 'Nhim' }, 'aaaa0003': { name: 'bad', pos: 99999999999999, pic: 'x', status: 'x' } } } } }, []);
 assert.deepStrictEqual(o.rows[0].places.map(i => [i.name, i.pic, i.status]), [['dragged first', 'Nhim', 'todo'], ['old', '', 'todo'], ['bad', '', 'todo']]);
 console.log('order ok');
+const s = L.toData({ rows: { r: { pos: 1, pending: { aaaa0001: { name: 'T', pic: 'Soc' } } }, q: { pos: 2 } }, checklist: { aaaa0001: { name: 'T', status: 'done' } } }, []);
+assert.deepStrictEqual([s.checklist[0].pic, s.rows[0].pending[0].status], ['Soc', 'done']);
+assert.deepStrictEqual(L.syncPatch(s, 'aaaa0001', { pic: 'Nhim' }), { 'checklist/aaaa0001/pic': 'Nhim', 'rows/r/pending/aaaa0001/pic': 'Nhim' });
+assert.deepStrictEqual(L.syncPatch(s, 'aaaa0001', null), { 'checklist/aaaa0001': null, 'rows/r/pending/aaaa0001': null });
+console.log('link ok');

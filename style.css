@@ -71,6 +71,8 @@ td select { width: 100%; min-width: 0; padding: 0 2px; font-size: 12px; min-heig
 .newtask input { flex: 1; min-width: 0; font-size: 16px; padding: 8px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
 .task { position: relative; display: flex; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 34px 10px 10px; margin-bottom: 8px; }
 .task input { width: 22px; height: 22px; flex: none; accent-color: var(--accent); }
+.task select { width: 66px; flex: none; min-height: 36px; padding: 0 2px; font-size: 13px; }
+.task { gap: 6px; }
 .task .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .task .name small { display: block; color: var(--mute); }
 .task.done .name { color: var(--mute); text-decoration: line-through; }

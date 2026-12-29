@@ -35,6 +35,13 @@ const applyPatch = (tree, patch) => {
 const PICS = ['Nhim', 'Soc', 'Cả 2'];
 const STATUSES = ['todo', 'done', 'backup'];
 
+// A checklist task and its copies in Pending share one id: the patch that writes `fields` to all of them.
+const syncPatch = (data, id, fields) => {
+  const paths = [...(data.checklist.some(t => t.id === id) ? [`checklist/${id}`] : []),
+    ...data.rows.filter(r => r.pending.some(p => p.id === id)).map(r => `rows/${r.id}/pending/${id}`)];
+  return Object.fromEntries(paths.flatMap(path => fields ? Object.entries(fields).map(([k, v]) => [`${path}/${k}`, v]) : [[path, null]]));
+};
+
 // Tree → the arrays the views use. Everything from storage or the network goes through here.
 const toData = (tree, cities) => {
   // Items never dragged have no pos: fall back to the creation time encoded in the id, which new pos values share.
@@ -42,13 +49,20 @@ const toData = (tree, cities) => {
   const items = o => Object.entries(o || {}).sort((a, b) => order(a) - order(b) || a[0].localeCompare(b[0]))
     .map(([id, i]) => ({ id, name: String(i?.name || ''), url: cleanUrl(i?.url), pic: PICS.includes(i?.pic) ? i.pic : '', status: STATUSES.includes(i?.status) ? i.status : 'todo' }))
     .filter(i => i.name);
-  return {
+  const data = {
     rows: Object.entries(tree?.rows || {}).filter(([, r]) => typeof r?.pos === 'number') // no pos = leftover of a deleted day
       .sort(([a, x], [b, y]) => x.pos - y.pos || a.localeCompare(b))
       .map(([id, r]) => ({ id, date: /^\d{4}-\d\d-\d\d$/.test(r.date) ? r.date : '', city: cities.includes(r.city) ? r.city : '', places: items(r.places), foods: items(r.foods), pending: items(r.pending) })),
     saved: items(tree?.saved),
     checklist: items(tree?.checklist),
   };
+  // Copies made before syncing existed may differ: show whichever side has a PIC or a non-default status.
+  for (const task of data.checklist) {
+    const copies = data.rows.flatMap(r => r.pending.filter(p => p.id === task.id));
+    for (const c of copies) { task.pic ||= c.pic; if (task.status === 'todo') task.status = c.status; }
+    for (const c of copies) Object.assign(c, { pic: task.pic, status: task.status });
+  }
+  return data;
 };
 
-if (typeof module !== 'undefined') module.exports = { sortByDate, cleanUrl, mapsSearch, coordsFromUrl, km, plain, applyPatch, toData, PICS, STATUSES };
+if (typeof module !== 'undefined') module.exports = { sortByDate, cleanUrl, mapsSearch, coordsFromUrl, km, plain, applyPatch, syncPatch, toData, PICS, STATUSES };
